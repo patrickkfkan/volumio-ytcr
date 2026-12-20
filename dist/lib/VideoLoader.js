@@ -133,7 +133,6 @@ class VideoLoader {
             return [payload, cpn];
         };
         const [tvPayload] = __prepInnertubeAndPayload(tvInnertube);
-        const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
         try {
             // There are two endpoints we need to fetch data from:
             // 1. '/next': for metadata (title, channel for video, artist / album for music...)
@@ -173,6 +172,7 @@ class VideoLoader {
             // so without a GVS PO token that YouTube accepts; 'VISIONOS' URLs need neither a PO token nor
             // deciphering. For livestreams, 'VISIONOS' returns the HLS manifest URL ('WEB' now returns
             // "The page needs to be reloaded").
+            const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
             const playerResponse = await visionOSInnertube.actions.execute('/player', visionOSPayload);
             checkAbortSignal();
             // Wrap it in innertube VideoInfo.
@@ -228,7 +228,7 @@ class VideoLoader {
                 throw error;
             }
             const rawMsg = error instanceof Error ? error.message : String(error);
-            const safeMsg = rawMsg.replace(/(https?:\/\/[^\s?,"')]+)\?[^\s,"')]+/g, '$1?[redacted]');
+            const safeMsg = rawMsg.replace(/https?:\/\/[^\s,"')]+/g, '[redacted URL]');
             const loggedError = safeMsg === rawMsg ? error : Object.assign(Error(safeMsg), { name: error instanceof Error ? error.name : 'Error' });
             __classPrivateFieldGet(this, _VideoLoader_logger, "f").error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, loggedError);
             return {

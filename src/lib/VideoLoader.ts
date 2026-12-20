@@ -164,7 +164,6 @@ export default class VideoLoader {
     }
 
     const [tvPayload] = __prepInnertubeAndPayload(tvInnertube);
-    const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
 
     try {
       // There are two endpoints we need to fetch data from:
@@ -213,6 +212,7 @@ export default class VideoLoader {
       // so without a GVS PO token that YouTube accepts; 'VISIONOS' URLs need neither a PO token nor
       // deciphering. For livestreams, 'VISIONOS' returns the HLS manifest URL ('WEB' now returns
       // "The page needs to be reloaded").
+      const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
       const playerResponse = await visionOSInnertube.actions.execute('/player', visionOSPayload) as any;
       checkAbortSignal();
 
@@ -276,7 +276,7 @@ export default class VideoLoader {
         throw error;
       }
       const rawMsg = error instanceof Error ? error.message : String(error);
-      const safeMsg = rawMsg.replace(/(https?:\/\/[^\s?,"')]+)\?[^\s,"')]+/g, '$1?[redacted]');
+      const safeMsg = rawMsg.replace(/https?:\/\/[^\s,"')]+/g, '[redacted URL]');
       const loggedError = safeMsg === rawMsg ? error : Object.assign(Error(safeMsg), { name: error instanceof Error ? error.name : 'Error' });
       this.#logger.error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, loggedError);
       return {
