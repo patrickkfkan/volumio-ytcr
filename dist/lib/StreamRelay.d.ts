@@ -11,5 +11,8 @@ export default class StreamRelay {
         mimeType?: string;
         contentLength?: number;
     }): string;
+    pin(relayUrlOrId: string): void;
+    unpin(relayUrlOrId: string): void;
+    unregister(relayUrlOrId: string): void;
 }
 //# sourceMappingURL=StreamRelay.d.ts.map

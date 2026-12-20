@@ -43,29 +43,36 @@ export default class InnertubeLoader {
 
   async #createInstance(): Promise<InnertubeLoaderGetInstanceResult> {
     this.#logger?.info('[ytcr] InnertubeLoader: creating Innertube instance...');
-    const innertube = await Innertube.create({
-      retrieve_player: false
-    });
-    this.#pendingPromise = null;
-    this.#innertube = innertube;
-    this.applyI18nConfig();
-    if (this.#onCreate) {
-      this.#onCreate(innertube);
+    try {
+      const innertube = await Innertube.create({
+        retrieve_player: false
+      });
+      this.#applyI18nConfigTo(innertube);
+      if (this.#onCreate) {
+        this.#onCreate(innertube);
+      }
+      this.#innertube = innertube;
+      return {
+        innertube
+      };
     }
-    return {
-      innertube
-    };
+    finally {
+      this.#pendingPromise = null;
+    }
   }
 
   applyI18nConfig() {
     if (!this.#innertube) {
       return;
     }
+    this.#applyI18nConfigTo(this.#innertube);
+  }
 
+  #applyI18nConfigTo(innertube: Innertube) {
     const region = ytcr.getConfigValue('region');
     const language = ytcr.getConfigValue('language');
 
-    this.#innertube.session.context.client.gl = region;
-    this.#innertube.session.context.client.hl = language;
+    innertube.session.context.client.gl = region;
+    innertube.session.context.client.hl = language;
   }
 }

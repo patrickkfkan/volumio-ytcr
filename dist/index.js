@@ -46,7 +46,7 @@ var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _ControllerYTCR_instances, _ControllerYTCR_serviceName, _ControllerYTCR_context, _ControllerYTCR_config, _ControllerYTCR_commandRouter, _ControllerYTCR_volatileCallback, _ControllerYTCR_previousTrackTimer, _ControllerYTCR_logger, _ControllerYTCR_player, _ControllerYTCR_volumeControl, _ControllerYTCR_receiver, _ControllerYTCR_dataStore, _ControllerYTCR_nowPlayingMetadataProvider, _ControllerYTCR_getMpdConfig, _ControllerYTCR_hasConnectedSenders, _ControllerYTCR_checkSendersAndPromptBeforeRestart;
+var _ControllerYTCR_instances, _ControllerYTCR_serviceName, _ControllerYTCR_context, _ControllerYTCR_config, _ControllerYTCR_commandRouter, _ControllerYTCR_volatileCallback, _ControllerYTCR_previousTrackTimer, _ControllerYTCR_logger, _ControllerYTCR_player, _ControllerYTCR_volumeControl, _ControllerYTCR_receiver, _ControllerYTCR_dataStore, _ControllerYTCR_nowPlayingMetadataProvider, _ControllerYTCR_lifecycleEpoch, _ControllerYTCR_getMpdConfig, _ControllerYTCR_hasConnectedSenders, _ControllerYTCR_checkSendersAndPromptBeforeRestart;
 const yt_cast_receiver_1 = __importStar(require("yt-cast-receiver"));
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore
@@ -95,6 +95,7 @@ class ControllerYTCR {
         _ControllerYTCR_receiver.set(this, void 0);
         _ControllerYTCR_dataStore.set(this, void 0);
         _ControllerYTCR_nowPlayingMetadataProvider.set(this, void 0);
+        _ControllerYTCR_lifecycleEpoch.set(this, 0);
         __classPrivateFieldSet(this, _ControllerYTCR_context, context, "f");
         __classPrivateFieldSet(this, _ControllerYTCR_commandRouter, context.coreCommand, "f");
         __classPrivateFieldSet(this, _ControllerYTCR_dataStore, new ReceiverDataStore_js_1.default(), "f");
@@ -203,7 +204,9 @@ class ControllerYTCR {
         return kew_1.default.resolve();
     }
     onStart() {
+        var _a;
         const defer = kew_1.default.defer();
+        const epoch = __classPrivateFieldSet(this, _ControllerYTCR_lifecycleEpoch, (_a = __classPrivateFieldGet(this, _ControllerYTCR_lifecycleEpoch, "f"), ++_a), "f");
         YTCRContext_js_1.default.init(__classPrivateFieldGet(this, _ControllerYTCR_context, "f"), __classPrivateFieldGet(this, _ControllerYTCR_config, "f"));
         if (__classPrivateFieldGet(this, _ControllerYTCR_dataStore, "f").isExpired()) {
             __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").info('[ytcr] Data store TTL expired - clearing it...');
@@ -326,24 +329,51 @@ class ControllerYTCR {
         __classPrivateFieldGet(this, _ControllerYTCR_player, "f").on('error', (error) => {
             YTCRContext_js_1.default.toast('error', error.message);
         });
-        receiver.start().then(async () => {
-            await __classPrivateFieldGet(this, _ControllerYTCR_volumeControl, "f").init();
-            await __classPrivateFieldGet(this, _ControllerYTCR_player, "f").init();
-            __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").debug('[ytcr] Receiver started with options:', receiverOptions);
-            __classPrivateFieldSet(this, _ControllerYTCR_nowPlayingMetadataProvider, new YTCRNowPlayingMetadataProvider_1.default(__classPrivateFieldGet(this, _ControllerYTCR_player, "f"), __classPrivateFieldGet(this, _ControllerYTCR_logger, "f")), "f");
-            defer.resolve();
-        })
-            .catch((error) => {
-            __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to start plugin:', error);
-            if (receiver.status === yt_cast_receiver_1.Constants.STATUSES.RUNNING) {
-                receiver.stop().catch((error) => __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Caught error while stopping receiver:', error));
+        const startPromise = (async () => {
+            try {
+                await receiver.start();
+                if (epoch !== __classPrivateFieldGet(this, _ControllerYTCR_lifecycleEpoch, "f")) {
+                    throw Error('Startup cancelled');
+                }
+                await __classPrivateFieldGet(this, _ControllerYTCR_volumeControl, "f").init();
+                if (epoch !== __classPrivateFieldGet(this, _ControllerYTCR_lifecycleEpoch, "f")) {
+                    throw Error('Startup cancelled');
+                }
+                await __classPrivateFieldGet(this, _ControllerYTCR_player, "f").init();
+                if (epoch !== __classPrivateFieldGet(this, _ControllerYTCR_lifecycleEpoch, "f")) {
+                    throw Error('Startup cancelled');
+                }
+                __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").debug('[ytcr] Receiver started with options:', receiverOptions);
+                __classPrivateFieldSet(this, _ControllerYTCR_nowPlayingMetadataProvider, new YTCRNowPlayingMetadataProvider_1.default(__classPrivateFieldGet(this, _ControllerYTCR_player, "f"), __classPrivateFieldGet(this, _ControllerYTCR_logger, "f")), "f");
             }
-            else {
-                YTCRContext_js_1.default.toast('error', YTCRContext_js_1.default.getI18n('YTCR_RECEIVER_START_ERR', error instanceof Error ? error.message : String(error)));
+            catch (error) {
+                const cancelled = epoch !== __classPrivateFieldGet(this, _ControllerYTCR_lifecycleEpoch, "f");
+                if (!cancelled) {
+                    __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to start plugin:', error);
+                }
+                __classPrivateFieldGet(this, _ControllerYTCR_volumeControl, "f").unregisterVolumioVolumeChangeListener();
+                try {
+                    await __classPrivateFieldGet(this, _ControllerYTCR_player, "f").destroy();
+                }
+                catch (destroyError) {
+                    __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Caught error while destroying player after failed start:', destroyError);
+                }
+                if (receiver.status === yt_cast_receiver_1.Constants.STATUSES.RUNNING || receiver.status === yt_cast_receiver_1.Constants.STATUSES.STARTING) {
+                    try {
+                        await receiver.stop();
+                    }
+                    catch (stopError) {
+                        __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Caught error while stopping receiver:', stopError);
+                    }
+                }
+                else if (!cancelled) {
+                    YTCRContext_js_1.default.toast('error', YTCRContext_js_1.default.getI18n('YTCR_RECEIVER_START_ERR', error instanceof Error ? error.message : String(error)));
+                }
+                __classPrivateFieldSet(this, _ControllerYTCR_nowPlayingMetadataProvider, null, "f");
             }
-            // Still resolve, in case error is caused by wrong setting (e.g. conflicting port).
-            defer.resolve();
-        });
+        })();
+        // Still resolve, in case error is caused by wrong setting (e.g. conflicting port).
+        startPromise.then(() => defer.resolve(), () => defer.resolve());
         return defer.promise;
     }
     configSaveConnection(data) {
@@ -424,23 +454,57 @@ class ControllerYTCR {
         });
     }
     onStop() {
+        var _a;
         const defer = kew_1.default.defer();
-        __classPrivateFieldGet(this, _ControllerYTCR_receiver, "f").removeAllListeners();
-        __classPrivateFieldGet(this, _ControllerYTCR_receiver, "f").stop().then(async () => {
-            __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").debug('[ytcr] Receiver stopped');
-            if (this.isCurrentService() && YTCRContext_js_1.default.getStateMachine().isVolatile) {
-                this.unsetVolatile();
+        __classPrivateFieldSet(this, _ControllerYTCR_lifecycleEpoch, (_a = __classPrivateFieldGet(this, _ControllerYTCR_lifecycleEpoch, "f"), _a++, _a), "f");
+        void (async () => {
+            let stopError = null;
+            try {
+                if (__classPrivateFieldGet(this, _ControllerYTCR_receiver, "f")) {
+                    __classPrivateFieldGet(this, _ControllerYTCR_receiver, "f").removeAllListeners();
+                    await __classPrivateFieldGet(this, _ControllerYTCR_receiver, "f").stop();
+                    __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").debug('[ytcr] Receiver stopped');
+                }
             }
-            __classPrivateFieldGet(this, _ControllerYTCR_volumeControl, "f").unregisterVolumioVolumeChangeListener();
-            await __classPrivateFieldGet(this, _ControllerYTCR_player, "f").destroy();
-            YTCRContext_js_1.default.reset();
-            __classPrivateFieldSet(this, _ControllerYTCR_nowPlayingMetadataProvider, null, "f");
-            defer.resolve();
-        })
-            .catch((error) => {
-            __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to stop receiver:', error);
-            defer.reject(error);
-        });
+            catch (error) {
+                __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to stop receiver:', error);
+                stopError = error;
+            }
+            finally {
+                try {
+                    const currentState = __classPrivateFieldGet(this, _ControllerYTCR_commandRouter, "f")?.volumioGetState?.();
+                    if (currentState?.service === __classPrivateFieldGet(this, _ControllerYTCR_serviceName, "f") && YTCRContext_js_1.default.getStateMachine()?.isVolatile) {
+                        this.unsetVolatile();
+                    }
+                }
+                catch (volatileError) {
+                    __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to unset volatile state:', volatileError);
+                }
+                try {
+                    __classPrivateFieldGet(this, _ControllerYTCR_volumeControl, "f")?.unregisterVolumioVolumeChangeListener();
+                }
+                catch (volError) {
+                    __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to unregister volume listener:', volError);
+                }
+                try {
+                    await __classPrivateFieldGet(this, _ControllerYTCR_player, "f")?.destroy();
+                }
+                catch (destroyError) {
+                    __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").error('[ytcr] Failed to destroy player:', destroyError);
+                    if (!stopError) {
+                        stopError = destroyError;
+                    }
+                }
+                YTCRContext_js_1.default.reset();
+                __classPrivateFieldSet(this, _ControllerYTCR_nowPlayingMetadataProvider, null, "f");
+            }
+            if (stopError) {
+                defer.reject(stopError);
+            }
+            else {
+                defer.resolve();
+            }
+        })();
         return defer.promise;
     }
     restart() {
@@ -532,7 +596,7 @@ class ControllerYTCR {
         return __classPrivateFieldGet(this, _ControllerYTCR_nowPlayingMetadataProvider, "f");
     }
 }
-_ControllerYTCR_serviceName = new WeakMap(), _ControllerYTCR_context = new WeakMap(), _ControllerYTCR_config = new WeakMap(), _ControllerYTCR_commandRouter = new WeakMap(), _ControllerYTCR_volatileCallback = new WeakMap(), _ControllerYTCR_previousTrackTimer = new WeakMap(), _ControllerYTCR_logger = new WeakMap(), _ControllerYTCR_player = new WeakMap(), _ControllerYTCR_volumeControl = new WeakMap(), _ControllerYTCR_receiver = new WeakMap(), _ControllerYTCR_dataStore = new WeakMap(), _ControllerYTCR_nowPlayingMetadataProvider = new WeakMap(), _ControllerYTCR_instances = new WeakSet(), _ControllerYTCR_getMpdConfig = function _ControllerYTCR_getMpdConfig() {
+_ControllerYTCR_serviceName = new WeakMap(), _ControllerYTCR_context = new WeakMap(), _ControllerYTCR_config = new WeakMap(), _ControllerYTCR_commandRouter = new WeakMap(), _ControllerYTCR_volatileCallback = new WeakMap(), _ControllerYTCR_previousTrackTimer = new WeakMap(), _ControllerYTCR_logger = new WeakMap(), _ControllerYTCR_player = new WeakMap(), _ControllerYTCR_volumeControl = new WeakMap(), _ControllerYTCR_receiver = new WeakMap(), _ControllerYTCR_dataStore = new WeakMap(), _ControllerYTCR_nowPlayingMetadataProvider = new WeakMap(), _ControllerYTCR_lifecycleEpoch = new WeakMap(), _ControllerYTCR_instances = new WeakSet(), _ControllerYTCR_getMpdConfig = function _ControllerYTCR_getMpdConfig() {
     return {
         path: '/run/mpd/socket'
     };
