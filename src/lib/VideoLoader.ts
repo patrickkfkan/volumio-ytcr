@@ -59,20 +59,34 @@ interface StreamInfo {
 export default class VideoLoader {
 
   #logger: Logger;
-  #defaultInnertubeLoader: InnertubeLoader;
   #tvInnertubeLoader: InnertubeLoader;
+  #visionOSInnertubeLoader: InnertubeLoader;
 
   constructor(logger: Logger) {
     this.#logger = logger;
-    this.#defaultInnertubeLoader = new InnertubeLoader(this.#logger);
     this.#tvInnertubeLoader = new InnertubeLoader(this.#logger, this.#setTVClientContext.bind(this));
+    this.#visionOSInnertubeLoader = new InnertubeLoader(this.#logger, this.#setVisionOSClientContext.bind(this));
   }
 
   async #getInnertubeInstances() {
     return {
-      defaultInnertube: (await this.#defaultInnertubeLoader.getInstance()).innertube,
-      tvInnertube: (await this.#tvInnertubeLoader.getInstance()).innertube
+      tvInnertube: (await this.#tvInnertubeLoader.getInstance()).innertube,
+      visionOSInnertube: (await this.#visionOSInnertubeLoader.getInstance()).innertube
     };
+  }
+
+  // Client values as used by yt-dlp 2026.12.12 ('visionos' in yt_dlp/extractor/youtube/_base.py).
+  #setVisionOSClientContext(innertube: Innertube) {
+    innertube.session.context.client = {
+      ...innertube.session.context.client,
+      clientName: 'VISIONOS',
+      clientVersion: '1.02',
+      deviceMake: 'Apple',
+      deviceModel: 'RealityDevice17,1',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+      osName: 'visionOS',
+      osVersion: '26.5.23O471'
+    } as any;
   }
 
   #setTVClientContext(innertube: Innertube) {
@@ -85,12 +99,12 @@ export default class VideoLoader {
   }
 
   refreshI18nConfig() {
-    this.#defaultInnertubeLoader.applyI18nConfig();
     this.#tvInnertubeLoader.applyI18nConfig();
+    this.#visionOSInnertubeLoader.applyI18nConfig();
   }
 
   async getInfo(video: Video, abortSignal: AbortSignal): Promise<VideoInfo> {
-    const { defaultInnertube, tvInnertube } = await this.#getInnertubeInstances();
+    const { tvInnertube, visionOSInnertube } = await this.#getInnertubeInstances();
     
     const checkAbortSignal = () => {
       if (abortSignal.aborted) {
@@ -114,12 +128,7 @@ export default class VideoLoader {
       const payload = {
         videoId: video.id,
         enableMdxAutoplay: true,
-        isMdxPlayback: true,
-        playbackContext: {
-          contentPlaybackContext: {
-            signatureTimestamp: tvInnertube.session.player?.sts || 0
-          }
-        }
+        isMdxPlayback: true
       } as any;
       if (video.context?.playlistId) {
         payload.playlistId = video.context.playlistId;
@@ -151,8 +160,8 @@ export default class VideoLoader {
       return [payload, cpn];
     }
 
-    const [defaultPayload, cpn] = __prepInnertubeAndPayload(defaultInnertube);
     const [tvPayload] = __prepInnertubeAndPayload(tvInnertube);
+    const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
 
     try {
       // There are two endpoints we need to fetch data from:
@@ -196,23 +205,16 @@ export default class VideoLoader {
         throw new DataError('Metadata not found in response');
       }
 
-      // Fetch response from '/player' endpoint. But first, specify client in payload.
-      // Innertube will modify 'context.client' before submitting request.
-      if (basicInfo.src === 'ytmusic') {
-        // YouTube Music
-        defaultPayload.client = 'YTMUSIC';
-      }
-      else if (!basicInfo.isLive) {
-        // For non-live streams, we must use 'TV' client, otherwise streams will return 403 error.
-        // For livestreams, we can use default 'WEB' client. If we use 'TV' client, we will only get
-        // DASH manifest URL - what we need is the HLS manifest URL.
-        defaultPayload.client = 'TV';
-      }
-      const playerResponse = await defaultInnertube.actions.execute('/player', defaultPayload) as any;
+      // Fetch response from '/player' endpoint with the 'VISIONOS' client, for YouTube and YouTube Music
+      // alike. The stream URLs of 'TV', 'YTMUSIC' and 'ANDROID_VR' now return 403 beyond the first MB or
+      // so without a GVS PO token that YouTube accepts; 'VISIONOS' URLs need neither a PO token nor
+      // deciphering. For livestreams, 'VISIONOS' returns the HLS manifest URL ('WEB' now returns
+      // "The page needs to be reloaded").
+      const playerResponse = await visionOSInnertube.actions.execute('/player', visionOSPayload) as any;
       checkAbortSignal();
 
       // Wrap it in innertube VideoInfo.
-      const innertubeVideoInfo = new InnertubeLib.YT.VideoInfo([ playerResponse ], defaultInnertube.actions, cpn);
+      const innertubeVideoInfo = new InnertubeLib.YT.VideoInfo([ playerResponse ], visionOSInnertube.actions, cpn);
 
       const thumbnail = this.#getThumbnail(innertubeVideoInfo.basic_info.thumbnail);
       const isLive = !!innertubeVideoInfo.basic_info.is_live;
@@ -225,7 +227,7 @@ export default class VideoLoader {
         if (innertubeVideoInfo.has_trailer) {
           const trailerInfo = innertubeVideoInfo.getTrailerInfo();
           if (trailerInfo) {
-            streamInfo = await this.#chooseFormat(trailerInfo);
+            streamInfo = this.#chooseFormat(trailerInfo);
           }
         }
         else {
@@ -233,7 +235,7 @@ export default class VideoLoader {
         }
       }
       else if (!isLive) {
-        streamInfo = await this.#chooseFormat(innertubeVideoInfo);
+        streamInfo = this.#chooseFormat(innertubeVideoInfo);
       }
       else if (innertubeVideoInfo.streaming_data?.hls_manifest_url) {
         const targetQuality = ytcr.getConfigValue('liveStreamQuality');
@@ -284,9 +286,7 @@ export default class VideoLoader {
     return url;
   }
 
-  async #chooseFormat(videoInfo: InnertubeVideoInfo) {
-    const { defaultInnertube: innertube } = await this.#getInnertubeInstances();
-
+  #chooseFormat(videoInfo: InnertubeVideoInfo) {
     const preferredFormat = {
       ...BEST_AUDIO_FORMAT
     };
@@ -316,7 +316,9 @@ export default class VideoLoader {
       }
     }
 
-    const streamUrl = format ? format.decipher(innertube.session.player) : null;
+    // VISIONOS stream URLs are not ciphered. Without a player, decipher() returns the URL
+    // as is, or an empty string for a ciphered format (reported as "stream not found").
+    const streamUrl = format ? format.decipher() : null;
     const streamData = format ? { ...format, url: streamUrl } as Format : null;
     if (streamData) {
       return this.#parseStreamData(streamData);
