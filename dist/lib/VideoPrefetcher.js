@@ -64,7 +64,7 @@ _VideoPrefetcher_videoLoader = new WeakMap(), _VideoPrefetcher_startPrefetchTime
     try {
         __classPrivateFieldGet(this, _VideoPrefetcher_logger, "f").debug(`[ytcr] Begin prefetching ${video.id}...`);
         const videoInfo = await __classPrivateFieldGet(this, _VideoPrefetcher_videoLoader, "f").getInfo(video, __classPrivateFieldGet(this, _VideoPrefetcher_prefetchVideoAbortController, "f").signal);
-        __classPrivateFieldGet(this, _VideoPrefetcher_logger, "f").debug(`[ytcr] Prefetched info for ${video.id}:`, { ...videoInfo, streamUrl: videoInfo.streamUrl ? '[redacted]' : null });
+        __classPrivateFieldGet(this, _VideoPrefetcher_logger, "f").debug(`[ytcr] Prefetched info for ${video.id}:`, videoInfo);
         this.emit('prefetch', videoInfo);
     }
     catch (error) {

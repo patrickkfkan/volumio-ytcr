@@ -13,7 +13,7 @@ var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _InnertubeLoader_instances, _InnertubeLoader_innertube, _InnertubeLoader_pendingPromise, _InnertubeLoader_logger, _InnertubeLoader_onCreate, _InnertubeLoader_createInstance, _InnertubeLoader_applyI18nConfigTo;
+var _InnertubeLoader_instances, _InnertubeLoader_innertube, _InnertubeLoader_pendingPromise, _InnertubeLoader_logger, _InnertubeLoader_onCreate, _InnertubeLoader_createInstance;
 Object.defineProperty(exports, "__esModule", { value: true });
 const volumio_youtubei_js_1 = __importDefault(require("volumio-youtubei.js"));
 const YTCRContext_1 = __importDefault(require("./YTCRContext"));
@@ -41,17 +41,15 @@ class InnertubeLoader {
         }
         if (!__classPrivateFieldGet(this, _InnertubeLoader_pendingPromise, "f")) {
             __classPrivateFieldSet(this, _InnertubeLoader_pendingPromise, __classPrivateFieldGet(this, _InnertubeLoader_instances, "m", _InnertubeLoader_createInstance).call(this), "f");
-            __classPrivateFieldGet(this, _InnertubeLoader_pendingPromise, "f").catch(() => {
-                __classPrivateFieldSet(this, _InnertubeLoader_pendingPromise, null, "f");
-            });
         }
         return __classPrivateFieldGet(this, _InnertubeLoader_pendingPromise, "f");
     }
-    applyI18nConfig() {
-        if (!__classPrivateFieldGet(this, _InnertubeLoader_innertube, "f")) {
+    applyI18nConfig(innertube = __classPrivateFieldGet(this, _InnertubeLoader_innertube, "f")) {
+        if (!innertube) {
             return;
         }
-        __classPrivateFieldGet(this, _InnertubeLoader_instances, "m", _InnertubeLoader_applyI18nConfigTo).call(this, __classPrivateFieldGet(this, _InnertubeLoader_innertube, "f"));
+        innertube.session.context.client.gl = YTCRContext_1.default.getConfigValue('region');
+        innertube.session.context.client.hl = YTCRContext_1.default.getConfigValue('language');
     }
 }
 _InnertubeLoader_innertube = new WeakMap(), _InnertubeLoader_pendingPromise = new WeakMap(), _InnertubeLoader_logger = new WeakMap(), _InnertubeLoader_onCreate = new WeakMap(), _InnertubeLoader_instances = new WeakSet(), _InnertubeLoader_createInstance = async function _InnertubeLoader_createInstance() {
@@ -60,7 +58,7 @@ _InnertubeLoader_innertube = new WeakMap(), _InnertubeLoader_pendingPromise = ne
         const innertube = await volumio_youtubei_js_1.default.create({
             retrieve_player: false
         });
-        __classPrivateFieldGet(this, _InnertubeLoader_instances, "m", _InnertubeLoader_applyI18nConfigTo).call(this, innertube);
+        this.applyI18nConfig(innertube);
         if (__classPrivateFieldGet(this, _InnertubeLoader_onCreate, "f")) {
             __classPrivateFieldGet(this, _InnertubeLoader_onCreate, "f").call(this, innertube);
         }
@@ -72,11 +70,6 @@ _InnertubeLoader_innertube = new WeakMap(), _InnertubeLoader_pendingPromise = ne
     finally {
         __classPrivateFieldSet(this, _InnertubeLoader_pendingPromise, null, "f");
     }
-}, _InnertubeLoader_applyI18nConfigTo = function _InnertubeLoader_applyI18nConfigTo(innertube) {
-    const region = YTCRContext_1.default.getConfigValue('region');
-    const language = YTCRContext_1.default.getConfigValue('language');
-    innertube.session.context.client.gl = region;
-    innertube.session.context.client.hl = language;
 };
 exports.default = InnertubeLoader;
 //# sourceMappingURL=InnertubeLoader.js.map

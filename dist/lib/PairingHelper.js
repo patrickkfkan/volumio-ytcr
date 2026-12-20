@@ -13,16 +13,24 @@ var __classPrivateFieldSet = (this && this.__classPrivateFieldSet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _a, _PairingHelper_toastFetchingTimer, _PairingHelper_toastFetching, _PairingHelper_cancelToastFetching;
+var _a, _PairingHelper_toastFetchingTimer, _PairingHelper_cancelActive, _PairingHelper_toastFetching, _PairingHelper_cancelToastFetching;
 Object.defineProperty(exports, "__esModule", { value: true });
 const yt_cast_receiver_1 = require("yt-cast-receiver");
 const YTCRContext_js_1 = __importDefault(require("./YTCRContext.js"));
 class PairingHelper {
+    static cancel() {
+        const cancel = __classPrivateFieldGet(this, _a, "f", _PairingHelper_cancelActive);
+        __classPrivateFieldSet(this, _a, null, "f", _PairingHelper_cancelActive);
+        __classPrivateFieldGet(this, _a, "m", _PairingHelper_cancelToastFetching).call(this);
+        cancel?.();
+    }
     static getManualPairingCode(receiver, logger) {
-        if (receiver.status !== yt_cast_receiver_1.Constants.STATUSES.RUNNING) {
+        this.cancel();
+        if (!receiver || receiver.status !== yt_cast_receiver_1.Constants.STATUSES.RUNNING) {
             return Promise.resolve(null);
         }
         let timeout = null;
+        let settled = false;
         const service = receiver.getPairingCodeRequestService();
         const stopService = () => {
             __classPrivateFieldGet(this, _a, "m", _PairingHelper_cancelToastFetching).call(this);
@@ -37,29 +45,39 @@ class PairingHelper {
             stopService();
         }
         return new Promise((resolve) => {
+            const finish = (code) => {
+                if (settled)
+                    return false;
+                settled = true;
+                if (__classPrivateFieldGet(this, _a, "f", _PairingHelper_cancelActive) === cancel)
+                    __classPrivateFieldSet(this, _a, null, "f", _PairingHelper_cancelActive);
+                stopService();
+                resolve(code);
+                return true;
+            };
+            const cancel = () => finish(null);
+            __classPrivateFieldSet(this, _a, cancel, "f", _PairingHelper_cancelActive);
             service.on('request', () => {
                 logger.debug('[ytcr] Obtaining manual pairing code...');
                 __classPrivateFieldGet(this, _a, "m", _PairingHelper_toastFetching).call(this);
             });
             service.on('response', (code) => {
-                stopService();
                 logger.debug('[ytcr] Obtained manual pairing code.');
                 const segments = code.match(/.{1,3}/g);
-                const formatted = segments ? segments.join(' ') : code;
-                resolve(formatted);
+                finish(segments ? segments.join(' ') : code);
             });
             service.on('error', (error) => {
-                stopService();
+                if (!finish(null))
+                    return;
                 logger.error('[ytcr] Failed to obtain manual pairing code:', error);
                 YTCRContext_js_1.default.toast('error', YTCRContext_js_1.default.getI18n('YTCR_FETCH_TV_CODE_ERR', error.message));
-                resolve(null);
             });
             service.start();
             timeout = setTimeout(() => {
-                stopService();
+                if (!finish(null))
+                    return;
                 logger.error('[ytcr] Failed to obtain manual pairing code: timeout.');
                 YTCRContext_js_1.default.toast('error', YTCRContext_js_1.default.getI18n('YTCR_FETCH_TV_CODE_ERR', 'timeout'));
-                resolve(null);
             }, 10000);
         });
     }
@@ -76,5 +94,6 @@ _a = PairingHelper, _PairingHelper_toastFetching = function _PairingHelper_toast
     }
 };
 _PairingHelper_toastFetchingTimer = { value: null };
+_PairingHelper_cancelActive = { value: null };
 exports.default = PairingHelper;
 //# sourceMappingURL=PairingHelper.js.map

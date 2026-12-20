@@ -12,14 +12,10 @@ import { type Logger } from 'yt-cast-receiver';
  * The relay gives MPD a local URL that behaves like a plain, seekable file: it
  * answers whole-file and open-ended range requests by fetching the stream from
  * YouTube in bounded pieces and writing them out in sequence.
- *
- * Only one piece is held in flight per connection; data is passed through as it
- * arrives, with backpressure from the client socket.
  */
 
 const PIECE_SIZE = 1024 * 1024;
 const PIECE_RETRIES = 2;
-// Gives up on an upstream request that delivers nothing for this long (then retries).
 const UPSTREAM_IDLE_TIMEOUT_MS = 15000;
 const MAX_ENTRIES = 16;
 
@@ -34,19 +30,11 @@ interface ByteRange {
   end: number; // inclusive
 }
 
-function isPositiveLength(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
+const isPositiveLength = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
 
-function safeErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : String(error);
-  return raw.replace(/(https?:\/\/[^\s?,"']+)\?[^\s,"']+/g, '$1?[redacted]');
-}
-
-function extractEntryId(relayUrlOrId: string): string {
-  const slash = relayUrlOrId.lastIndexOf('/');
-  return slash >= 0 ? relayUrlOrId.slice(slash + 1) : relayUrlOrId;
-}
+const safeErrorMessage = (error: unknown): string =>
+  (error instanceof Error ? error.message : String(error)).replace(/(https?:\/\/[^\s?,"')]+)\?[^\s,"')]+/g, '$1?[redacted]');
 
 export default class StreamRelay {
 
@@ -56,7 +44,6 @@ export default class StreamRelay {
   #stopping = false;
   #port = 0;
   #entries = new Map<string, RelayEntry>();
-  #pinnedIds = new Set<string>();
   #connections = new Set<AbortController>();
   #sockets = new Set<net.Socket>();
 
@@ -86,18 +73,14 @@ export default class StreamRelay {
     });
     server.on('connection', (socket: net.Socket) => {
       this.#sockets.add(socket);
-      socket.once('close', () => {
-        this.#sockets.delete(socket);
-      });
+      socket.once('close', () => this.#sockets.delete(socket));
     });
 
     const startPromise = (async () => {
       server.listen(0, '127.0.0.1');
       await once(server, 'listening');
       if (this.#stopping) {
-        for (const socket of this.#sockets) {
-          socket.destroy();
-        }
+        for (const s of this.#sockets) s.destroy();
         await new Promise((resolve) => server.close(resolve));
         return;
       }
@@ -126,23 +109,15 @@ export default class StreamRelay {
     this.#server = null;
     this.#port = 0;
     this.#entries.clear();
-    this.#pinnedIds.clear();
-    for (const ac of this.#connections) {
-      ac.abort();
-    }
+    for (const ac of this.#connections) ac.abort();
     this.#connections.clear();
-    for (const socket of this.#sockets) {
-      socket.destroy();
-    }
+    for (const s of this.#sockets) s.destroy();
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
     this.#stopping = false;
   }
 
-  /**
-   * Returns the local URL that MPD should play instead of `url`.
-   */
   register(url: string, info: { mimeType?: string, contentLength?: number } = {}): string {
     if (!this.#server) {
       throw Error('StreamRelay not started');
@@ -150,40 +125,16 @@ export default class StreamRelay {
     const id = randomBytes(12).toString('hex');
     const contentLength = isPositiveLength(info.contentLength) ? info.contentLength : undefined;
     this.#entries.set(id, { url, mimeType: info.mimeType, contentLength });
-    this.#evictUnpinned();
+    if (this.#entries.size > MAX_ENTRIES) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest !== undefined) this.#entries.delete(oldest);
+    }
     return `http://127.0.0.1:${this.#port}/${id}`;
   }
 
-  pin(relayUrlOrId: string) {
-    const id = extractEntryId(relayUrlOrId);
-    if (this.#entries.has(id)) {
-      this.#pinnedIds.add(id);
-    }
-  }
-
-  unpin(relayUrlOrId: string) {
-    this.#pinnedIds.delete(extractEntryId(relayUrlOrId));
-    this.#evictUnpinned();
-  }
-
   unregister(relayUrlOrId: string) {
-    const id = extractEntryId(relayUrlOrId);
-    this.#pinnedIds.delete(id);
-    this.#entries.delete(id);
-  }
-
-  #evictUnpinned() {
-    if (this.#entries.size <= MAX_ENTRIES) {
-      return;
-    }
-    for (const key of this.#entries.keys()) {
-      if (this.#entries.size <= MAX_ENTRIES) {
-        break;
-      }
-      if (!this.#pinnedIds.has(key)) {
-        this.#entries.delete(key);
-      }
-    }
+    const slash = relayUrlOrId.lastIndexOf('/');
+    this.#entries.delete(slash >= 0 ? relayUrlOrId.slice(slash + 1) : relayUrlOrId);
   }
 
   async #handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -198,14 +149,10 @@ export default class StreamRelay {
     this.#connections.add(ac);
     let cleanedUp = false;
     const cleanup = (abort: boolean) => {
-      if (cleanedUp) {
-        return;
-      }
+      if (cleanedUp) return;
       cleanedUp = true;
       this.#connections.delete(ac);
-      if (abort) {
-        ac.abort();
-      }
+      if (abort) ac.abort();
     };
     res.once('finish', () => cleanup(false));
     res.once('close', () => cleanup(!res.writableEnded));
@@ -214,18 +161,12 @@ export default class StreamRelay {
       if (!isPositiveLength(entry.contentLength)) {
         entry.contentLength = await this.#getLength(entry.url, ac);
       }
-      if (ac.signal.aborted || res.destroyed) {
-        return;
-      }
+      if (ac.signal.aborted || res.destroyed) return;
       const total = entry.contentLength;
       const contentType = entry.mimeType?.split(';')[0] || 'application/octet-stream';
 
       if (req.method === 'HEAD') {
-        res.writeHead(200, {
-          'Content-Type': contentType,
-          'Content-Length': total,
-          'Accept-Ranges': 'bytes'
-        });
+        res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': total, 'Accept-Ranges': 'bytes' });
         res.end();
         return;
       }
@@ -240,11 +181,9 @@ export default class StreamRelay {
       const headers: http.OutgoingHttpHeaders = {
         'Content-Type': contentType,
         'Content-Length': range.end - range.start + 1,
-        'Accept-Ranges': 'bytes'
+        'Accept-Ranges': 'bytes',
+        ...(requested ? { 'Content-Range': `bytes ${range.start}-${range.end}/${total}` } : {})
       };
-      if (requested) {
-        headers['Content-Range'] = `bytes ${range.start}-${range.end}/${total}`;
-      }
 
       let headersCommitted = false;
       const commitHeaders = () => {
@@ -257,8 +196,7 @@ export default class StreamRelay {
       this.#logger.debug(`[ytcr] StreamRelay: serving bytes ${range.start}-${range.end}/${total}`);
 
       for (let pos = range.start; pos <= range.end && !ac.signal.aborted; pos += PIECE_SIZE) {
-        const pieceEnd = Math.min(pos + PIECE_SIZE - 1, range.end);
-        await this.#pipePiece(entry.url, pos, pieceEnd, total, res, ac, commitHeaders);
+        await this.#pipePiece(entry.url, pos, Math.min(pos + PIECE_SIZE - 1, range.end), total, res, ac, commitHeaders);
       }
       if (!ac.signal.aborted && !res.destroyed && !res.writableEnded) {
         res.end();
@@ -282,26 +220,21 @@ export default class StreamRelay {
     const expectedTotal = end - start + 1;
     for (let attempt = 0; ; attempt++) {
       const from = start + written;
-      if (from > end) {
-        return;
-      }
+      if (from > end) return;
       const request = this.#fetchRange(url, from, end, ac);
       let upstreamBody: any = null;
       try {
         const upstream = await request.response;
         upstreamBody = upstream.body;
         if (upstream.status !== 206) {
-          request.abort();
-          upstreamBody?.destroy?.();
           throw Error(`upstream answered ${upstream.status} to bytes=${from}-${end}`);
         }
         const cr = this.#parseContentRange(upstream.headers.get('content-range'));
         if (!cr || cr.start !== from || cr.end < from || cr.end > end || (cr.total !== null && cr.total !== total)) {
-          request.abort();
-          upstreamBody?.destroy?.();
-          throw Error(`upstream sent unexpected Content-Range (${upstream.headers.get('content-range') || 'missing'}) for bytes=${from}-${end}/${total}`);
+          throw Error(`unexpected Content-Range (${upstream.headers.get('content-range') || 'missing'}) for bytes=${from}-${end}/${total}`);
         }
-        commitHeaders();
+        const declaredLen = cr.end - cr.start + 1;
+        let attemptWritten = 0;
         for await (const chunk of upstream.body) {
           request.touch();
           if (ac.signal.aborted || res.destroyed || res.writableEnded) {
@@ -310,11 +243,12 @@ export default class StreamRelay {
             return;
           }
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          if (written + buf.length > expectedTotal) {
-            request.abort();
-            upstreamBody?.destroy?.();
-            throw Error(`upstream exceeded requested byte range (${written + buf.length} > ${expectedTotal})`);
+          if (buf.length === 0) continue;
+          if (attemptWritten + buf.length > declaredLen || written + buf.length > expectedTotal) {
+            throw Error(`upstream exceeded declared byte range (${attemptWritten + buf.length} > ${declaredLen})`);
           }
+          commitHeaders();
+          attemptWritten += buf.length;
           written += buf.length;
           if (!res.write(buf)) {
             request.pauseTimer();
@@ -335,12 +269,8 @@ export default class StreamRelay {
       catch (error: unknown) {
         request.abort();
         upstreamBody?.destroy?.();
-        if (ac.signal.aborted || res.destroyed) {
-          return;
-        }
-        if (attempt >= PIECE_RETRIES) {
-          throw error;
-        }
+        if (ac.signal.aborted || res.destroyed) return;
+        if (attempt >= PIECE_RETRIES) throw error;
         this.#logger.warn(`[ytcr] StreamRelay: ${safeErrorMessage(error)}; retrying`);
       }
       finally {
@@ -349,11 +279,8 @@ export default class StreamRelay {
     }
   }
 
-  // Resolves when the client socket can take more data, closes, or the request is aborted.
   #drained(res: http.ServerResponse, ac: AbortController) {
-    if (ac.signal.aborted || res.destroyed) {
-      return Promise.resolve();
-    }
+    if (ac.signal.aborted || res.destroyed) return Promise.resolve();
     return new Promise<void>((resolve) => {
       const done = () => {
         res.off('drain', done);
@@ -392,10 +319,6 @@ export default class StreamRelay {
     }
   }
 
-  /**
-   * Bounded range request, aborted with the client connection (`ac`), explicitly
-   * via `abort()`, or when it stays idle for UPSTREAM_IDLE_TIMEOUT_MS.
-   */
   #fetchRange(url: string, start: number, end: number, ac: AbortController) {
     const requestAC = new AbortController();
     const abort = () => requestAC.abort();
@@ -413,9 +336,7 @@ export default class StreamRelay {
         clearTimer();
         timer = setTimeout(abort, UPSTREAM_IDLE_TIMEOUT_MS);
       },
-      pauseTimer: () => {
-        clearTimer();
-      },
+      pauseTimer: clearTimer,
       abort: () => {
         clearTimer();
         requestAC.abort();
@@ -428,41 +349,27 @@ export default class StreamRelay {
   }
 
   #parseContentRange(header: string | null): { start: number, end: number, total: number | null } | null {
-    const match = header ? (/^bytes (\d+)-(\d+)\/(\d+|\*)$/i).exec(header.trim()) : null;
-    if (!match) {
-      return null;
-    }
-    const start = Number(match[1]);
-    const end = Number(match[2]);
-    const total = match[3] === '*' ? null : Number(match[3]);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (total !== null && !Number.isSafeInteger(total))) {
-      return null;
-    }
+    const m = header ? (/^bytes (\d+)-(\d+)\/(\d+|\*)$/i).exec(header.trim()) : null;
+    if (!m) return null;
+    const start = Number(m[1]), end = Number(m[2]), total = m[3] === '*' ? null : Number(m[3]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (total !== null && !Number.isSafeInteger(total))) return null;
     return { start, end, total };
   }
 
   #parseRange(header: string | undefined, total: number): ByteRange | null | 'unsatisfiable' {
-    const match = header ? (/^bytes=(\d*)-(\d*)$/i).exec(header.trim()) : null;
-    if (!match || (match[1] === '' && match[2] === '')) {
-      return null; // No range, or one we don't support: send the whole stream.
-    }
-    let start: number;
-    let end: number;
-    if (match[1] === '') { // Suffix range: last N bytes
-      const suffix = Number(match[2]);
-      if (!Number.isSafeInteger(suffix) || suffix <= 0) {
-        return 'unsatisfiable';
-      }
+    const m = header ? (/^bytes=(\d*)-(\d*)$/i).exec(header.trim()) : null;
+    if (!m || (m[1] === '' && m[2] === '')) return null;
+    let start: number, end: number;
+    if (m[1] === '') {
+      const suffix = Number(m[2]);
+      if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'unsatisfiable';
       start = Math.max(total - suffix, 0);
       end = total - 1;
     }
     else {
-      start = Number(match[1]);
-      end = match[2] === '' ? total - 1 : Math.min(Number(match[2]), total - 1);
+      start = Number(m[1]);
+      end = m[2] === '' ? total - 1 : Math.min(Number(m[2]), total - 1);
     }
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= total || start > end) {
-      return 'unsatisfiable';
-    }
-    return { start, end };
+    return !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= total || start > end ? 'unsatisfiable' : { start, end };
   }
 }

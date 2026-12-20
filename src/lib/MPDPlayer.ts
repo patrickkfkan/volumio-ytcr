@@ -128,15 +128,13 @@ export default class MPDPlayer extends Player {
       return;
     }
 
-    const playlistEventListener = this.#handlePlaylistEvent.bind(this);
-    this.#playlistEventListener = playlistEventListener;
+    this.#playlistEventListener = this.#handlePlaylistEvent.bind(this);
     Object.values(PLAYLIST_EVENT_TYPES).forEach((event: any) => {
-      this.queue.on(event, playlistEventListener);
+      this.queue.on(event, this.#playlistEventListener as () => void);
     });
 
-    const autoplayModeChangeListener = this.#handleAutoplayModeChange.bind(this);
-    this.#autoplayModeChangeListener = autoplayModeChangeListener;
-    this.queue.on('autoplayModeChange', autoplayModeChangeListener);
+    this.#autoplayModeChangeListener = this.#handleAutoplayModeChange.bind(this);
+    this.queue.on('autoplayModeChange', this.#autoplayModeChangeListener);
   }
 
   #settlePendingStatusResolvers() {
@@ -251,6 +249,7 @@ export default class MPDPlayer extends Player {
     this.logger.debug(`[ytcr] MPDPLayer obtained info for ${video.id}:`, { ...videoInfo, streamUrl: videoInfo?.streamUrl ? '[redacted]' : null });
 
     this.#releaseRelayUrl(this.#currentVideoInfo);
+    this.#currentVideoInfo = null;
     await this.#mpdClient.api.queue.clear();
 
     if (videoInfo) {
@@ -258,14 +257,22 @@ export default class MPDPlayer extends Player {
       if (added) {
         videoInfo.mpdSongId = added.songId;
         videoInfo.relayUrl = added.relayUrl;
-        await this.#mpdClient.api.playback.seekid(added.songId, position.toString());
+        let resolved: { result: boolean, mpdStatus: MPDStatus };
+        try {
+          await this.#mpdClient.api.playback.seekid(added.songId, position.toString());
 
-        this.wake();
+          this.wake();
 
-        const resolved = await this.resolveOnMPDStatusChanged(
-          this.#mpdClient.api.playback.playid.bind(this, added.songId), 'player',
-          { state: 'play', songid: videoInfo.mpdSongId }
-        );
+          resolved = await this.resolveOnMPDStatusChanged(
+            this.#mpdClient.api.playback.playid.bind(this, added.songId), 'player',
+            { state: 'play', songid: videoInfo.mpdSongId }
+          );
+        }
+        catch (error: unknown) {
+          this.#releaseRelayUrl(videoInfo);
+          await this.#mpdClient?.api.queue.deleteid(added.songId).catch(() => undefined);
+          throw error;
+        }
 
         if (resolved.result) { // Playback successful
           this.#currentVideoInfo = videoInfo;
@@ -273,6 +280,7 @@ export default class MPDPlayer extends Player {
         }
         else {
           this.#releaseRelayUrl(videoInfo);
+          await this.#mpdClient?.api.queue.deleteid(added.songId).catch(() => undefined);
         }
 
         return resolved.result;
@@ -300,16 +308,13 @@ export default class MPDPlayer extends Player {
     if (videoInfo.streamUrl) {
       // Live streams are HLS manifests, which MPD fetches without trouble. Other streams go
       // through the relay, because YouTube serves them reliably only in bounded byte ranges.
-      let relayUrl: string | undefined;
-      let mpdUrl = videoInfo.streamUrl;
-      if (!videoInfo.isLive && this.#streamRelay) {
-        relayUrl = this.#streamRelay.register(videoInfo.streamUrl, { mimeType: videoInfo.mimeType, contentLength: videoInfo.contentLength });
-        this.#streamRelay.pin(relayUrl);
-        mpdUrl = relayUrl;
-      }
+      const relayUrl = !videoInfo.isLive && this.#streamRelay ?
+        this.#streamRelay.register(videoInfo.streamUrl, { mimeType: videoInfo.mimeType, contentLength: videoInfo.contentLength }) :
+        undefined;
+      let songId: string | undefined;
       try {
         // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types
-        const songId = (await this.#mpdClient.api.queue.addid<String>(mpdUrl)).toString();
+        songId = (await this.#mpdClient.api.queue.addid<String>(relayUrl || videoInfo.streamUrl)).toString();
         if (videoInfo.title) {
           await this.#mpdClient.api.queue.addtagid(songId, 'title', videoInfo.title);
         }
@@ -325,6 +330,9 @@ export default class MPDPlayer extends Player {
       catch (error: unknown) {
         if (relayUrl) {
           this.#streamRelay?.unregister(relayUrl);
+        }
+        if (songId) {
+          await this.#mpdClient?.api.queue.deleteid(songId).catch(() => undefined);
         }
         throw error;
       }
@@ -628,6 +636,13 @@ export default class MPDPlayer extends Player {
       if (nextVideo?.id === videoInfo.id) {
         if (videoInfo) {
           const added = await this.#addToMPDQueue(videoInfo);
+          if (added && this.#destroyed) {
+            if (added.relayUrl) {
+              this.#streamRelay?.unregister(added.relayUrl);
+            }
+            await this.#mpdClient?.api.queue.deleteid(added.songId).catch(() => undefined);
+            return;
+          }
           if (added) {
             const { songId, relayUrl } = added;
             this.#prefetchedAndQueuedVideoInfo = {
@@ -636,7 +651,7 @@ export default class MPDPlayer extends Player {
               relayUrl
             };
             this.logger.debug(`[ytcr] Prefetched video ${videoInfo.id} added to MPD queue with song Id: ${songId}`);
-  
+
             if (videoInfo.streamExpires) {
               const expiryMS = videoInfo.streamExpires.getTime() - Date.now();
               if (expiryMS > 0) {
@@ -673,7 +688,9 @@ export default class MPDPlayer extends Player {
       else {
         this.logger.debug(`[ytcr] Prefetched video Id ${videoInfo.id} does not match next in queue (${nextVideo?.id})`);
       }
-    })();
+    })().catch((error: unknown) => {
+      this.logger.error(`[ytcr] Failed to queue prefetched video ${videoInfo.id}:`, error);
+    });
   }
 
   async destroy() {
@@ -681,32 +698,12 @@ export default class MPDPlayer extends Player {
     this.#clearMPDClientInitTimer();
     this.#abortLoadVideo();
     this.#clearPrefetchedVideoExpiryTimer();
-    try {
-      await this.#clearPrefetch();
-    }
-    catch (_error: unknown) {
-      // Ignore during teardown
-    }
+    await this.#clearPrefetch().catch(() => undefined);
     this.#settlePendingStatusResolvers();
     this.#subsystemEventEmitter?.destroy();
-    try {
-      await this.stop();
-    }
-    catch (_error: unknown) {
-      // Ignore during teardown
-    }
-    try {
-      await this.#mpdClient?.disconnect();
-    }
-    catch (_error: unknown) {
-      // Ignore during teardown
-    }
-    try {
-      await this.#streamRelay?.stop();
-    }
-    catch (_error: unknown) {
-      // Ignore during teardown
-    }
+    await this.stop().catch(() => undefined);
+    await this.#mpdClient?.disconnect().catch(() => undefined);
+    await this.#streamRelay?.stop().catch(() => undefined);
     this.#streamRelay = null;
     this.removeAllListeners();
 

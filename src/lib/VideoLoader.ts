@@ -123,9 +123,8 @@ export default class VideoLoader {
 
     checkAbortSignal();
 
-    // Configure payload and apply per-request user context right before each dispatch
-    // so concurrent getInfo() calls do not overwrite each other's credentialTransferTokens.
-    const __buildPayload = () => {
+    // Configure Innertube instances
+    const __prepInnertubeAndPayload = (innertube: Innertube) => {
       const cpn = InnertubeLib.Utils.generateRandomString(16);
 
       // Prepare request payload
@@ -144,10 +143,7 @@ export default class VideoLoader {
         payload.index = video.context.index;
       }
 
-      return [payload, cpn];
-    };
-
-    const __applyUserContext = (innertube: Innertube) => {
+      // Modify innertube's session context to include `ctt` param
       if (video.context?.ctt) {
         innertube.session.context.user = {
           enableSafetyMode: false,
@@ -155,7 +151,7 @@ export default class VideoLoader {
           credentialTransferTokens: [
             {
               'scope': 'VIDEO',
-              'token': video.context.ctt
+              'token': video.context?.ctt
             }
           ]
         } as any;
@@ -163,17 +159,18 @@ export default class VideoLoader {
       else {
         delete (innertube.session.context.user as any)?.credentialTransferTokens;
       }
-    };
 
-    const [tvPayload] = __buildPayload();
-    const [visionOSPayload, cpn] = __buildPayload();
+      return [payload, cpn];
+    }
+
+    const [tvPayload] = __prepInnertubeAndPayload(tvInnertube);
+    const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
 
     try {
       // There are two endpoints we need to fetch data from:
       // 1. '/next': for metadata (title, channel for video, artist / album for music...)
       // 2. '/player': for streaming data
 
-      __applyUserContext(tvInnertube);
       const nextResponse = await tvInnertube.actions.execute('/next', tvPayload) as any;
       checkAbortSignal();
 
@@ -216,7 +213,6 @@ export default class VideoLoader {
       // so without a GVS PO token that YouTube accepts; 'VISIONOS' URLs need neither a PO token nor
       // deciphering. For livestreams, 'VISIONOS' returns the HLS manifest URL ('WEB' now returns
       // "The page needs to be reloaded").
-      __applyUserContext(visionOSInnertube);
       const playerResponse = await visionOSInnertube.actions.execute('/player', visionOSPayload) as any;
       checkAbortSignal();
 
@@ -224,9 +220,7 @@ export default class VideoLoader {
       const innertubeVideoInfo = new InnertubeLib.YT.VideoInfo([ playerResponse ], visionOSInnertube.actions, cpn);
 
       const thumbnail = this.#getThumbnail(innertubeVideoInfo.basic_info.thumbnail);
-      let isLive = innertubeVideoInfo.basic_info.is_live !== undefined ? !!innertubeVideoInfo.basic_info.is_live : !!basicInfo.isLive;
-      let duration = innertubeVideoInfo.basic_info.duration || 0;
-      let streamExpires = innertubeVideoInfo.streaming_data?.expires;
+      const isLive = !!innertubeVideoInfo.basic_info.is_live;
 
       // Retrieve stream info
       let playable = false;
@@ -237,9 +231,6 @@ export default class VideoLoader {
           const trailerInfo = innertubeVideoInfo.getTrailerInfo();
           if (trailerInfo) {
             streamInfo = this.#chooseFormat(trailerInfo);
-            isLive = !!trailerInfo.basic_info.is_live;
-            duration = trailerInfo.basic_info.duration || 0;
-            streamExpires = trailerInfo.streaming_data?.expires;
           }
         }
         else {
@@ -252,7 +243,7 @@ export default class VideoLoader {
       else if (innertubeVideoInfo.streaming_data?.hls_manifest_url) {
         const targetQuality = ytcr.getConfigValue('liveStreamQuality');
         streamInfo = {
-          url: await this.#getStreamUrlFromHLS(innertubeVideoInfo.streaming_data.hls_manifest_url, targetQuality, abortSignal)
+          url: await this.#getStreamUrlFromHLS(innertubeVideoInfo.streaming_data.hls_manifest_url, targetQuality)
         };
       }
 
@@ -270,11 +261,11 @@ export default class VideoLoader {
         thumbnail,
         isLive,
         streamUrl: streamInfo?.url,
-        duration,
+        duration: innertubeVideoInfo.basic_info.duration || 0,
         bitrate: streamInfo?.bitrate || undefined,
         samplerate: streamInfo?.sampleRate,
         channels: streamInfo?.channels,
-        streamExpires,
+        streamExpires: innertubeVideoInfo.streaming_data?.expires,
         mimeType: streamInfo?.mimeType,
         contentLength: streamInfo?.contentLength
       };
@@ -284,10 +275,13 @@ export default class VideoLoader {
       if (error instanceof Error && error.name === 'AbortError') {
         throw error;
       }
-      this.#logger.error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, error);
+      const rawMsg = error instanceof Error ? error.message : String(error);
+      const safeMsg = rawMsg.replace(/(https?:\/\/[^\s?,"')]+)\?[^\s,"')]+/g, '$1?[redacted]');
+      const loggedError = safeMsg === rawMsg ? error : Object.assign(Error(safeMsg), { name: error instanceof Error ? error.name : 'Error' });
+      this.#logger.error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, loggedError);
       return {
         id: video.id,
-        errMsg: error instanceof Error ? error.message : '(Check logs for errors)'
+        errMsg: error instanceof Error ? safeMsg : '(Check logs for errors)'
       };
     }
   }
@@ -331,20 +325,8 @@ export default class VideoLoader {
     }
 
     // VISIONOS stream URLs are not ciphered. Without a player, decipher() returns the URL
-    // as is, or an empty string for a ciphered format. If the preferred format was ciphered,
-    // fall back to the highest-bitrate direct-URL audio format.
-    let streamUrl = format ? format.decipher() : null;
-    if (!streamUrl && videoInfo?.streaming_data) {
-      const candidates = [
-        ...(videoInfo.streaming_data.adaptive_formats || []),
-        ...(videoInfo.streaming_data.formats || [])
-      ].filter((f) => f.has_audio && !f.has_video && !!f.decipher());
-      candidates.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-      if (candidates[0]) {
-        format = candidates[0];
-        streamUrl = format.decipher();
-      }
-    }
+    // as is, or an empty string for a ciphered format (reported as "stream not found").
+    const streamUrl = format ? format.decipher() : null;
     const streamData = format ? { ...format, url: streamUrl } as Format : null;
     if (streamData) {
       return this.#parseStreamData(streamData);
@@ -367,26 +349,16 @@ export default class VideoLoader {
     };
   }
 
-  async #getStreamUrlFromHLS(manifestUrl: string, targetQuality?: string, abortSignal?: AbortSignal): Promise<string | null> {
+  async #getStreamUrlFromHLS(manifestUrl: string, targetQuality?: string): Promise<string | null> {
     if (!targetQuality || targetQuality === 'auto') {
       return manifestUrl;
     }
 
-    if (abortSignal?.aborted) {
-      const abortError = Error('HLS manifest fetch aborted');
-      abortError.name = 'AbortError';
-      throw abortError;
-    }
-    const fetchOpts = abortSignal && typeof (abortSignal as any).addEventListener === 'function' ?
-      { signal: abortSignal as any } : undefined;
-    const res = await fetch(manifestUrl, fetchOpts);
-    if (!res.ok) {
-      throw Error(`Failed to fetch HLS manifest (HTTP ${res.status})`);
-    }
+    const res = await fetch(manifestUrl);
     const manifestContents = await res.text();
 
-    // Match Resolution and Url across LF and CRLF line endings
-    const regex = /#EXT-X-STREAM-INF.*RESOLUTION=(\d+x\d+).*?\r?\n([^\r\n]+)/gm;
+    // Match Resolution and Url
+    const regex = /#EXT-X-STREAM-INF.*RESOLUTION=(\d+x\d+).*[\r\n](.+)/gm;
 
     const playlistVariants = [];
 
@@ -405,7 +377,7 @@ export default class VideoLoader {
           variant.quality = `${match.split('x')[1]}p`;
         }
         if (groupIndex === 2) {
-          variant.url = new URL(match.trim(), manifestUrl).toString();
+          variant.url = match;
         }
       });
     }

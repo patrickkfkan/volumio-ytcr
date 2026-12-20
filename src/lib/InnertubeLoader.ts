@@ -33,9 +33,6 @@ export default class InnertubeLoader {
 
     if (!this.#pendingPromise) {
       this.#pendingPromise = this.#createInstance();
-      this.#pendingPromise.catch(() => {
-        this.#pendingPromise = null;
-      });
     }
 
     return this.#pendingPromise;
@@ -47,7 +44,7 @@ export default class InnertubeLoader {
       const innertube = await Innertube.create({
         retrieve_player: false
       });
-      this.#applyI18nConfigTo(innertube);
+      this.applyI18nConfig(innertube);
       if (this.#onCreate) {
         this.#onCreate(innertube);
       }
@@ -61,18 +58,12 @@ export default class InnertubeLoader {
     }
   }
 
-  applyI18nConfig() {
-    if (!this.#innertube) {
+  applyI18nConfig(innertube: Innertube | null = this.#innertube) {
+    if (!innertube) {
       return;
     }
-    this.#applyI18nConfigTo(this.#innertube);
-  }
 
-  #applyI18nConfigTo(innertube: Innertube) {
-    const region = ytcr.getConfigValue('region');
-    const language = ytcr.getConfigValue('language');
-
-    innertube.session.context.client.gl = region;
-    innertube.session.context.client.hl = language;
+    innertube.session.context.client.gl = ytcr.getConfigValue('region');
+    innertube.session.context.client.hl = ytcr.getConfigValue('language');
   }
 }

@@ -13,7 +13,7 @@ var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _StreamRelay_instances, _StreamRelay_logger, _StreamRelay_server, _StreamRelay_starting, _StreamRelay_stopping, _StreamRelay_port, _StreamRelay_entries, _StreamRelay_pinnedIds, _StreamRelay_connections, _StreamRelay_sockets, _StreamRelay_evictUnpinned, _StreamRelay_handle, _StreamRelay_pipePiece, _StreamRelay_drained, _StreamRelay_getLength, _StreamRelay_fetchRange, _StreamRelay_parseContentRange, _StreamRelay_parseRange;
+var _StreamRelay_instances, _StreamRelay_logger, _StreamRelay_server, _StreamRelay_starting, _StreamRelay_stopping, _StreamRelay_port, _StreamRelay_entries, _StreamRelay_connections, _StreamRelay_sockets, _StreamRelay_handle, _StreamRelay_pipePiece, _StreamRelay_drained, _StreamRelay_getLength, _StreamRelay_fetchRange, _StreamRelay_parseContentRange, _StreamRelay_parseRange;
 Object.defineProperty(exports, "__esModule", { value: true });
 const http_1 = __importDefault(require("http"));
 const crypto_1 = require("crypto");
@@ -26,26 +26,13 @@ const abort_controller_1 = __importDefault(require("abort-controller"));
  * The relay gives MPD a local URL that behaves like a plain, seekable file: it
  * answers whole-file and open-ended range requests by fetching the stream from
  * YouTube in bounded pieces and writing them out in sequence.
- *
- * Only one piece is held in flight per connection; data is passed through as it
- * arrives, with backpressure from the client socket.
  */
 const PIECE_SIZE = 1024 * 1024;
 const PIECE_RETRIES = 2;
-// Gives up on an upstream request that delivers nothing for this long (then retries).
 const UPSTREAM_IDLE_TIMEOUT_MS = 15000;
 const MAX_ENTRIES = 16;
-function isPositiveLength(value) {
-    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-}
-function safeErrorMessage(error) {
-    const raw = error instanceof Error ? error.message : String(error);
-    return raw.replace(/(https?:\/\/[^\s?,"']+)\?[^\s,"']+/g, '$1?[redacted]');
-}
-function extractEntryId(relayUrlOrId) {
-    const slash = relayUrlOrId.lastIndexOf('/');
-    return slash >= 0 ? relayUrlOrId.slice(slash + 1) : relayUrlOrId;
-}
+const isPositiveLength = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+const safeErrorMessage = (error) => (error instanceof Error ? error.message : String(error)).replace(/(https?:\/\/[^\s?,"')]+)\?[^\s,"')]+/g, '$1?[redacted]');
 class StreamRelay {
     constructor(logger) {
         _StreamRelay_instances.add(this);
@@ -55,7 +42,6 @@ class StreamRelay {
         _StreamRelay_stopping.set(this, false);
         _StreamRelay_port.set(this, 0);
         _StreamRelay_entries.set(this, new Map());
-        _StreamRelay_pinnedIds.set(this, new Set());
         _StreamRelay_connections.set(this, new Set());
         _StreamRelay_sockets.set(this, new Set());
         __classPrivateFieldSet(this, _StreamRelay_logger, logger, "f");
@@ -82,17 +68,14 @@ class StreamRelay {
         });
         server.on('connection', (socket) => {
             __classPrivateFieldGet(this, _StreamRelay_sockets, "f").add(socket);
-            socket.once('close', () => {
-                __classPrivateFieldGet(this, _StreamRelay_sockets, "f").delete(socket);
-            });
+            socket.once('close', () => __classPrivateFieldGet(this, _StreamRelay_sockets, "f").delete(socket));
         });
         const startPromise = (async () => {
             server.listen(0, '127.0.0.1');
             await (0, events_1.once)(server, 'listening');
             if (__classPrivateFieldGet(this, _StreamRelay_stopping, "f")) {
-                for (const socket of __classPrivateFieldGet(this, _StreamRelay_sockets, "f")) {
-                    socket.destroy();
-                }
+                for (const s of __classPrivateFieldGet(this, _StreamRelay_sockets, "f"))
+                    s.destroy();
                 await new Promise((resolve) => server.close(resolve));
                 return;
             }
@@ -119,22 +102,16 @@ class StreamRelay {
         __classPrivateFieldSet(this, _StreamRelay_server, null, "f");
         __classPrivateFieldSet(this, _StreamRelay_port, 0, "f");
         __classPrivateFieldGet(this, _StreamRelay_entries, "f").clear();
-        __classPrivateFieldGet(this, _StreamRelay_pinnedIds, "f").clear();
-        for (const ac of __classPrivateFieldGet(this, _StreamRelay_connections, "f")) {
+        for (const ac of __classPrivateFieldGet(this, _StreamRelay_connections, "f"))
             ac.abort();
-        }
         __classPrivateFieldGet(this, _StreamRelay_connections, "f").clear();
-        for (const socket of __classPrivateFieldGet(this, _StreamRelay_sockets, "f")) {
-            socket.destroy();
-        }
+        for (const s of __classPrivateFieldGet(this, _StreamRelay_sockets, "f"))
+            s.destroy();
         if (server) {
             await new Promise((resolve) => server.close(resolve));
         }
         __classPrivateFieldSet(this, _StreamRelay_stopping, false, "f");
     }
-    /**
-     * Returns the local URL that MPD should play instead of `url`.
-     */
     register(url, info = {}) {
         if (!__classPrivateFieldGet(this, _StreamRelay_server, "f")) {
             throw Error('StreamRelay not started');
@@ -142,38 +119,19 @@ class StreamRelay {
         const id = (0, crypto_1.randomBytes)(12).toString('hex');
         const contentLength = isPositiveLength(info.contentLength) ? info.contentLength : undefined;
         __classPrivateFieldGet(this, _StreamRelay_entries, "f").set(id, { url, mimeType: info.mimeType, contentLength });
-        __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_evictUnpinned).call(this);
+        if (__classPrivateFieldGet(this, _StreamRelay_entries, "f").size > MAX_ENTRIES) {
+            const oldest = __classPrivateFieldGet(this, _StreamRelay_entries, "f").keys().next().value;
+            if (oldest !== undefined)
+                __classPrivateFieldGet(this, _StreamRelay_entries, "f").delete(oldest);
+        }
         return `http://127.0.0.1:${__classPrivateFieldGet(this, _StreamRelay_port, "f")}/${id}`;
     }
-    pin(relayUrlOrId) {
-        const id = extractEntryId(relayUrlOrId);
-        if (__classPrivateFieldGet(this, _StreamRelay_entries, "f").has(id)) {
-            __classPrivateFieldGet(this, _StreamRelay_pinnedIds, "f").add(id);
-        }
-    }
-    unpin(relayUrlOrId) {
-        __classPrivateFieldGet(this, _StreamRelay_pinnedIds, "f").delete(extractEntryId(relayUrlOrId));
-        __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_evictUnpinned).call(this);
-    }
     unregister(relayUrlOrId) {
-        const id = extractEntryId(relayUrlOrId);
-        __classPrivateFieldGet(this, _StreamRelay_pinnedIds, "f").delete(id);
-        __classPrivateFieldGet(this, _StreamRelay_entries, "f").delete(id);
+        const slash = relayUrlOrId.lastIndexOf('/');
+        __classPrivateFieldGet(this, _StreamRelay_entries, "f").delete(slash >= 0 ? relayUrlOrId.slice(slash + 1) : relayUrlOrId);
     }
 }
-_StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _StreamRelay_starting = new WeakMap(), _StreamRelay_stopping = new WeakMap(), _StreamRelay_port = new WeakMap(), _StreamRelay_entries = new WeakMap(), _StreamRelay_pinnedIds = new WeakMap(), _StreamRelay_connections = new WeakMap(), _StreamRelay_sockets = new WeakMap(), _StreamRelay_instances = new WeakSet(), _StreamRelay_evictUnpinned = function _StreamRelay_evictUnpinned() {
-    if (__classPrivateFieldGet(this, _StreamRelay_entries, "f").size <= MAX_ENTRIES) {
-        return;
-    }
-    for (const key of __classPrivateFieldGet(this, _StreamRelay_entries, "f").keys()) {
-        if (__classPrivateFieldGet(this, _StreamRelay_entries, "f").size <= MAX_ENTRIES) {
-            break;
-        }
-        if (!__classPrivateFieldGet(this, _StreamRelay_pinnedIds, "f").has(key)) {
-            __classPrivateFieldGet(this, _StreamRelay_entries, "f").delete(key);
-        }
-    }
-}, _StreamRelay_handle = async function _StreamRelay_handle(req, res) {
+_StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _StreamRelay_starting = new WeakMap(), _StreamRelay_stopping = new WeakMap(), _StreamRelay_port = new WeakMap(), _StreamRelay_entries = new WeakMap(), _StreamRelay_connections = new WeakMap(), _StreamRelay_sockets = new WeakMap(), _StreamRelay_instances = new WeakSet(), _StreamRelay_handle = async function _StreamRelay_handle(req, res) {
     const entry = __classPrivateFieldGet(this, _StreamRelay_entries, "f").get((req.url || '').slice(1));
     if (!entry || (req.method !== 'GET' && req.method !== 'HEAD')) {
         res.writeHead(404);
@@ -184,14 +142,12 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
     __classPrivateFieldGet(this, _StreamRelay_connections, "f").add(ac);
     let cleanedUp = false;
     const cleanup = (abort) => {
-        if (cleanedUp) {
+        if (cleanedUp)
             return;
-        }
         cleanedUp = true;
         __classPrivateFieldGet(this, _StreamRelay_connections, "f").delete(ac);
-        if (abort) {
+        if (abort)
             ac.abort();
-        }
     };
     res.once('finish', () => cleanup(false));
     res.once('close', () => cleanup(!res.writableEnded));
@@ -199,17 +155,12 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
         if (!isPositiveLength(entry.contentLength)) {
             entry.contentLength = await __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_getLength).call(this, entry.url, ac);
         }
-        if (ac.signal.aborted || res.destroyed) {
+        if (ac.signal.aborted || res.destroyed)
             return;
-        }
         const total = entry.contentLength;
         const contentType = entry.mimeType?.split(';')[0] || 'application/octet-stream';
         if (req.method === 'HEAD') {
-            res.writeHead(200, {
-                'Content-Type': contentType,
-                'Content-Length': total,
-                'Accept-Ranges': 'bytes'
-            });
+            res.writeHead(200, { 'Content-Type': contentType, 'Content-Length': total, 'Accept-Ranges': 'bytes' });
             res.end();
             return;
         }
@@ -223,11 +174,9 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
         const headers = {
             'Content-Type': contentType,
             'Content-Length': range.end - range.start + 1,
-            'Accept-Ranges': 'bytes'
+            'Accept-Ranges': 'bytes',
+            ...(requested ? { 'Content-Range': `bytes ${range.start}-${range.end}/${total}` } : {})
         };
-        if (requested) {
-            headers['Content-Range'] = `bytes ${range.start}-${range.end}/${total}`;
-        }
         let headersCommitted = false;
         const commitHeaders = () => {
             if (!headersCommitted && !ac.signal.aborted && !res.destroyed && !res.writableEnded) {
@@ -237,8 +186,7 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
         };
         __classPrivateFieldGet(this, _StreamRelay_logger, "f").debug(`[ytcr] StreamRelay: serving bytes ${range.start}-${range.end}/${total}`);
         for (let pos = range.start; pos <= range.end && !ac.signal.aborted; pos += PIECE_SIZE) {
-            const pieceEnd = Math.min(pos + PIECE_SIZE - 1, range.end);
-            await __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_pipePiece).call(this, entry.url, pos, pieceEnd, total, res, ac, commitHeaders);
+            await __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_pipePiece).call(this, entry.url, pos, Math.min(pos + PIECE_SIZE - 1, range.end), total, res, ac, commitHeaders);
         }
         if (!ac.signal.aborted && !res.destroyed && !res.writableEnded) {
             res.end();
@@ -252,26 +200,22 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
     const expectedTotal = end - start + 1;
     for (let attempt = 0;; attempt++) {
         const from = start + written;
-        if (from > end) {
+        if (from > end)
             return;
-        }
         const request = __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_fetchRange).call(this, url, from, end, ac);
         let upstreamBody = null;
         try {
             const upstream = await request.response;
             upstreamBody = upstream.body;
             if (upstream.status !== 206) {
-                request.abort();
-                upstreamBody?.destroy?.();
                 throw Error(`upstream answered ${upstream.status} to bytes=${from}-${end}`);
             }
             const cr = __classPrivateFieldGet(this, _StreamRelay_instances, "m", _StreamRelay_parseContentRange).call(this, upstream.headers.get('content-range'));
             if (!cr || cr.start !== from || cr.end < from || cr.end > end || (cr.total !== null && cr.total !== total)) {
-                request.abort();
-                upstreamBody?.destroy?.();
-                throw Error(`upstream sent unexpected Content-Range (${upstream.headers.get('content-range') || 'missing'}) for bytes=${from}-${end}/${total}`);
+                throw Error(`unexpected Content-Range (${upstream.headers.get('content-range') || 'missing'}) for bytes=${from}-${end}/${total}`);
             }
-            commitHeaders();
+            const declaredLen = cr.end - cr.start + 1;
+            let attemptWritten = 0;
             for await (const chunk of upstream.body) {
                 request.touch();
                 if (ac.signal.aborted || res.destroyed || res.writableEnded) {
@@ -280,11 +224,13 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
                     return;
                 }
                 const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                if (written + buf.length > expectedTotal) {
-                    request.abort();
-                    upstreamBody?.destroy?.();
-                    throw Error(`upstream exceeded requested byte range (${written + buf.length} > ${expectedTotal})`);
+                if (buf.length === 0)
+                    continue;
+                if (attemptWritten + buf.length > declaredLen || written + buf.length > expectedTotal) {
+                    throw Error(`upstream exceeded declared byte range (${attemptWritten + buf.length} > ${declaredLen})`);
                 }
+                commitHeaders();
+                attemptWritten += buf.length;
                 written += buf.length;
                 if (!res.write(buf)) {
                     request.pauseTimer();
@@ -305,12 +251,10 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
         catch (error) {
             request.abort();
             upstreamBody?.destroy?.();
-            if (ac.signal.aborted || res.destroyed) {
+            if (ac.signal.aborted || res.destroyed)
                 return;
-            }
-            if (attempt >= PIECE_RETRIES) {
+            if (attempt >= PIECE_RETRIES)
                 throw error;
-            }
             __classPrivateFieldGet(this, _StreamRelay_logger, "f").warn(`[ytcr] StreamRelay: ${safeErrorMessage(error)}; retrying`);
         }
         finally {
@@ -318,9 +262,8 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
         }
     }
 }, _StreamRelay_drained = function _StreamRelay_drained(res, ac) {
-    if (ac.signal.aborted || res.destroyed) {
+    if (ac.signal.aborted || res.destroyed)
         return Promise.resolve();
-    }
     return new Promise((resolve) => {
         const done = () => {
             res.off('drain', done);
@@ -372,9 +315,7 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
             clearTimer();
             timer = setTimeout(abort, UPSTREAM_IDLE_TIMEOUT_MS);
         },
-        pauseTimer: () => {
-            clearTimer();
-        },
+        pauseTimer: clearTimer,
         abort: () => {
             clearTimer();
             requestAC.abort();
@@ -385,40 +326,30 @@ _StreamRelay_logger = new WeakMap(), _StreamRelay_server = new WeakMap(), _Strea
         }
     };
 }, _StreamRelay_parseContentRange = function _StreamRelay_parseContentRange(header) {
-    const match = header ? (/^bytes (\d+)-(\d+)\/(\d+|\*)$/i).exec(header.trim()) : null;
-    if (!match) {
+    const m = header ? (/^bytes (\d+)-(\d+)\/(\d+|\*)$/i).exec(header.trim()) : null;
+    if (!m)
         return null;
-    }
-    const start = Number(match[1]);
-    const end = Number(match[2]);
-    const total = match[3] === '*' ? null : Number(match[3]);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (total !== null && !Number.isSafeInteger(total))) {
+    const start = Number(m[1]), end = Number(m[2]), total = m[3] === '*' ? null : Number(m[3]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || (total !== null && !Number.isSafeInteger(total)))
         return null;
-    }
     return { start, end, total };
 }, _StreamRelay_parseRange = function _StreamRelay_parseRange(header, total) {
-    const match = header ? (/^bytes=(\d*)-(\d*)$/i).exec(header.trim()) : null;
-    if (!match || (match[1] === '' && match[2] === '')) {
-        return null; // No range, or one we don't support: send the whole stream.
-    }
-    let start;
-    let end;
-    if (match[1] === '') { // Suffix range: last N bytes
-        const suffix = Number(match[2]);
-        if (!Number.isSafeInteger(suffix) || suffix <= 0) {
+    const m = header ? (/^bytes=(\d*)-(\d*)$/i).exec(header.trim()) : null;
+    if (!m || (m[1] === '' && m[2] === ''))
+        return null;
+    let start, end;
+    if (m[1] === '') {
+        const suffix = Number(m[2]);
+        if (!Number.isSafeInteger(suffix) || suffix <= 0)
             return 'unsatisfiable';
-        }
         start = Math.max(total - suffix, 0);
         end = total - 1;
     }
     else {
-        start = Number(match[1]);
-        end = match[2] === '' ? total - 1 : Math.min(Number(match[2]), total - 1);
+        start = Number(m[1]);
+        end = m[2] === '' ? total - 1 : Math.min(Number(m[2]), total - 1);
     }
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= total || start > end) {
-        return 'unsatisfiable';
-    }
-    return { start, end };
+    return !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= total || start > end ? 'unsatisfiable' : { start, end };
 };
 exports.default = StreamRelay;
 //# sourceMappingURL=StreamRelay.js.map

@@ -96,9 +96,8 @@ class VideoLoader {
         };
         __classPrivateFieldGet(this, _VideoLoader_logger, "f").debug(`[ytcr] VideoLoader.getInfo: ${video.id}`);
         checkAbortSignal();
-        // Configure payload and apply per-request user context right before each dispatch
-        // so concurrent getInfo() calls do not overwrite each other's credentialTransferTokens.
-        const __buildPayload = () => {
+        // Configure Innertube instances
+        const __prepInnertubeAndPayload = (innertube) => {
             const cpn = InnertubeLib.Utils.generateRandomString(16);
             // Prepare request payload
             const payload = {
@@ -115,9 +114,7 @@ class VideoLoader {
             if (video.context?.index !== undefined) {
                 payload.index = video.context.index;
             }
-            return [payload, cpn];
-        };
-        const __applyUserContext = (innertube) => {
+            // Modify innertube's session context to include `ctt` param
             if (video.context?.ctt) {
                 innertube.session.context.user = {
                     enableSafetyMode: false,
@@ -125,7 +122,7 @@ class VideoLoader {
                     credentialTransferTokens: [
                         {
                             'scope': 'VIDEO',
-                            'token': video.context.ctt
+                            'token': video.context?.ctt
                         }
                     ]
                 };
@@ -133,14 +130,14 @@ class VideoLoader {
             else {
                 delete innertube.session.context.user?.credentialTransferTokens;
             }
+            return [payload, cpn];
         };
-        const [tvPayload] = __buildPayload();
-        const [visionOSPayload, cpn] = __buildPayload();
+        const [tvPayload] = __prepInnertubeAndPayload(tvInnertube);
+        const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
         try {
             // There are two endpoints we need to fetch data from:
             // 1. '/next': for metadata (title, channel for video, artist / album for music...)
             // 2. '/player': for streaming data
-            __applyUserContext(tvInnertube);
             const nextResponse = await tvInnertube.actions.execute('/next', tvPayload);
             checkAbortSignal();
             let basicInfo = null;
@@ -176,15 +173,12 @@ class VideoLoader {
             // so without a GVS PO token that YouTube accepts; 'VISIONOS' URLs need neither a PO token nor
             // deciphering. For livestreams, 'VISIONOS' returns the HLS manifest URL ('WEB' now returns
             // "The page needs to be reloaded").
-            __applyUserContext(visionOSInnertube);
             const playerResponse = await visionOSInnertube.actions.execute('/player', visionOSPayload);
             checkAbortSignal();
             // Wrap it in innertube VideoInfo.
             const innertubeVideoInfo = new InnertubeLib.YT.VideoInfo([playerResponse], visionOSInnertube.actions, cpn);
             const thumbnail = __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getThumbnail).call(this, innertubeVideoInfo.basic_info.thumbnail);
-            let isLive = innertubeVideoInfo.basic_info.is_live !== undefined ? !!innertubeVideoInfo.basic_info.is_live : !!basicInfo.isLive;
-            let duration = innertubeVideoInfo.basic_info.duration || 0;
-            let streamExpires = innertubeVideoInfo.streaming_data?.expires;
+            const isLive = !!innertubeVideoInfo.basic_info.is_live;
             // Retrieve stream info
             let playable = false;
             let errMsg = null;
@@ -194,9 +188,6 @@ class VideoLoader {
                     const trailerInfo = innertubeVideoInfo.getTrailerInfo();
                     if (trailerInfo) {
                         streamInfo = __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_chooseFormat).call(this, trailerInfo);
-                        isLive = !!trailerInfo.basic_info.is_live;
-                        duration = trailerInfo.basic_info.duration || 0;
-                        streamExpires = trailerInfo.streaming_data?.expires;
                     }
                 }
                 else {
@@ -209,7 +200,7 @@ class VideoLoader {
             else if (innertubeVideoInfo.streaming_data?.hls_manifest_url) {
                 const targetQuality = YTCRContext_js_1.default.getConfigValue('liveStreamQuality');
                 streamInfo = {
-                    url: await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getStreamUrlFromHLS).call(this, innertubeVideoInfo.streaming_data.hls_manifest_url, targetQuality, abortSignal)
+                    url: await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getStreamUrlFromHLS).call(this, innertubeVideoInfo.streaming_data.hls_manifest_url, targetQuality)
                 };
             }
             playable = !!streamInfo?.url;
@@ -223,11 +214,11 @@ class VideoLoader {
                 thumbnail,
                 isLive,
                 streamUrl: streamInfo?.url,
-                duration,
+                duration: innertubeVideoInfo.basic_info.duration || 0,
                 bitrate: streamInfo?.bitrate || undefined,
                 samplerate: streamInfo?.sampleRate,
                 channels: streamInfo?.channels,
-                streamExpires,
+                streamExpires: innertubeVideoInfo.streaming_data?.expires,
                 mimeType: streamInfo?.mimeType,
                 contentLength: streamInfo?.contentLength
             };
@@ -236,10 +227,13 @@ class VideoLoader {
             if (error instanceof Error && error.name === 'AbortError') {
                 throw error;
             }
-            __classPrivateFieldGet(this, _VideoLoader_logger, "f").error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, error);
+            const rawMsg = error instanceof Error ? error.message : String(error);
+            const safeMsg = rawMsg.replace(/(https?:\/\/[^\s?,"')]+)\?[^\s,"')]+/g, '$1?[redacted]');
+            const loggedError = safeMsg === rawMsg ? error : Object.assign(Error(safeMsg), { name: error instanceof Error ? error.name : 'Error' });
+            __classPrivateFieldGet(this, _VideoLoader_logger, "f").error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, loggedError);
             return {
                 id: video.id,
-                errMsg: error instanceof Error ? error.message : '(Check logs for errors)'
+                errMsg: error instanceof Error ? safeMsg : '(Check logs for errors)'
             };
         }
     }
@@ -303,20 +297,8 @@ _VideoLoader_logger = new WeakMap(), _VideoLoader_tvInnertubeLoader = new WeakMa
         }
     }
     // VISIONOS stream URLs are not ciphered. Without a player, decipher() returns the URL
-    // as is, or an empty string for a ciphered format. If the preferred format was ciphered,
-    // fall back to the highest-bitrate direct-URL audio format.
-    let streamUrl = format ? format.decipher() : null;
-    if (!streamUrl && videoInfo?.streaming_data) {
-        const candidates = [
-            ...(videoInfo.streaming_data.adaptive_formats || []),
-            ...(videoInfo.streaming_data.formats || [])
-        ].filter((f) => f.has_audio && !f.has_video && !!f.decipher());
-        candidates.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-        if (candidates[0]) {
-            format = candidates[0];
-            streamUrl = format.decipher();
-        }
-    }
+    // as is, or an empty string for a ciphered format (reported as "stream not found").
+    const streamUrl = format ? format.decipher() : null;
     const streamData = format ? { ...format, url: streamUrl } : null;
     if (streamData) {
         return __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_parseStreamData).call(this, streamData);
@@ -334,24 +316,14 @@ _VideoLoader_logger = new WeakMap(), _VideoLoader_tvInnertubeLoader = new WeakMa
         sampleRate: data.audio_sample_rate,
         channels: data.audio_channels
     };
-}, _VideoLoader_getStreamUrlFromHLS = async function _VideoLoader_getStreamUrlFromHLS(manifestUrl, targetQuality, abortSignal) {
+}, _VideoLoader_getStreamUrlFromHLS = async function _VideoLoader_getStreamUrlFromHLS(manifestUrl, targetQuality) {
     if (!targetQuality || targetQuality === 'auto') {
         return manifestUrl;
     }
-    if (abortSignal?.aborted) {
-        const abortError = Error('HLS manifest fetch aborted');
-        abortError.name = 'AbortError';
-        throw abortError;
-    }
-    const fetchOpts = abortSignal && typeof abortSignal.addEventListener === 'function' ?
-        { signal: abortSignal } : undefined;
-    const res = await (0, node_fetch_1.default)(manifestUrl, fetchOpts);
-    if (!res.ok) {
-        throw Error(`Failed to fetch HLS manifest (HTTP ${res.status})`);
-    }
+    const res = await (0, node_fetch_1.default)(manifestUrl);
     const manifestContents = await res.text();
-    // Match Resolution and Url across LF and CRLF line endings
-    const regex = /#EXT-X-STREAM-INF.*RESOLUTION=(\d+x\d+).*?\r?\n([^\r\n]+)/gm;
+    // Match Resolution and Url
+    const regex = /#EXT-X-STREAM-INF.*RESOLUTION=(\d+x\d+).*[\r\n](.+)/gm;
     const playlistVariants = [];
     // Modified from regex101's code generator :)
     let m;
@@ -366,7 +338,7 @@ _VideoLoader_logger = new WeakMap(), _VideoLoader_tvInnertubeLoader = new WeakMa
                 variant.quality = `${match.split('x')[1]}p`;
             }
             if (groupIndex === 2) {
-                variant.url = new URL(match.trim(), manifestUrl).toString();
+                variant.url = match;
             }
         });
     }

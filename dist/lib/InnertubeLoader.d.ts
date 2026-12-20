@@ -13,6 +13,6 @@ export default class InnertubeLoader {
     #private;
     constructor(logger: Logger, onCreate?: (innertube: Innertube) => void);
     getInstance(): Promise<InnertubeLoaderGetInstanceResult>;
-    applyI18nConfig(): void;
+    applyI18nConfig(innertube?: Innertube | null): void;
 }
 //# sourceMappingURL=InnertubeLoader.d.ts.map
