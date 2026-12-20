@@ -87,8 +87,8 @@ export default class MPDPlayer extends Player {
   #loadVideoAbortController: AbortController | null;
   #videoPrefetcher: VideoPrefetcher | null;
   #streamRelay: StreamRelay | null;
-  #playlistEventListener: () => void;
-  #autoplayModeChangeListener: () => void;
+  #playlistEventListener: (() => void) | null = null;
+  #autoplayModeChangeListener: (() => void) | null = null;
 
   #subsystemEventEmitter: MPDSubsystemEventEmitter | null;
   #destroyed: boolean;
@@ -112,13 +112,15 @@ export default class MPDPlayer extends Player {
 
     await this.#initMPDClient();
 
-    this.#playlistEventListener = this.#handlePlaylistEvent.bind(this);
+    const playlistEventListener = this.#handlePlaylistEvent.bind(this);
+    this.#playlistEventListener = playlistEventListener;
     Object.values(PLAYLIST_EVENT_TYPES).forEach((event: any) => {
-      this.queue.on(event, this.#playlistEventListener);
+      this.queue.on(event, playlistEventListener);
     });
 
-    this.#autoplayModeChangeListener = this.#handleAutoplayModeChange.bind(this);
-    this.queue.on('autoplayModeChange', this.#autoplayModeChangeListener);
+    const autoplayModeChangeListener = this.#handleAutoplayModeChange.bind(this);
+    this.#autoplayModeChangeListener = autoplayModeChangeListener;
+    this.queue.on('autoplayModeChange', autoplayModeChangeListener);
   }
 
   #clearMPDClientInitTimer() {
@@ -616,11 +618,19 @@ export default class MPDPlayer extends Player {
     this.#streamRelay = null;
     this.removeAllListeners();
 
-    Object.values(PLAYLIST_EVENT_TYPES).forEach((event: any) => {
-      this.queue.off(event, this.#playlistEventListener);
-    });
+    const playlistEventListener = this.#playlistEventListener;
+    if (playlistEventListener) {
+      Object.values(PLAYLIST_EVENT_TYPES).forEach((event: any) => {
+        this.queue.off(event, playlistEventListener);
+      });
+      this.#playlistEventListener = null;
+    }
 
-    this.queue.off('autoplayModeChange', this.#autoplayModeChangeListener);
+    const autoplayModeChangeListener = this.#autoplayModeChangeListener;
+    if (autoplayModeChangeListener) {
+      this.queue.off('autoplayModeChange', autoplayModeChangeListener);
+      this.#autoplayModeChangeListener = null;
+    }
 
     this.#subsystemEventEmitter = null;
     this.#mpdClient = null;

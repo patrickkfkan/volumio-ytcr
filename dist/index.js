@@ -428,7 +428,9 @@ class ControllerYTCR {
         __classPrivateFieldGet(this, _ControllerYTCR_receiver, "f").removeAllListeners();
         __classPrivateFieldGet(this, _ControllerYTCR_receiver, "f").stop().then(async () => {
             __classPrivateFieldGet(this, _ControllerYTCR_logger, "f").debug('[ytcr] Receiver stopped');
-            this.unsetVolatile();
+            if (this.isCurrentService() && YTCRContext_js_1.default.getStateMachine().isVolatile) {
+                this.unsetVolatile();
+            }
             __classPrivateFieldGet(this, _ControllerYTCR_volumeControl, "f").unregisterVolumioVolumeChangeListener();
             await __classPrivateFieldGet(this, _ControllerYTCR_player, "f").destroy();
             YTCRContext_js_1.default.reset();

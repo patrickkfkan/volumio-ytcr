@@ -37,8 +37,8 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         _MPDPlayer_loadVideoAbortController.set(this, void 0);
         _MPDPlayer_videoPrefetcher.set(this, void 0);
         _MPDPlayer_streamRelay.set(this, void 0);
-        _MPDPlayer_playlistEventListener.set(this, void 0);
-        _MPDPlayer_autoplayModeChangeListener.set(this, void 0);
+        _MPDPlayer_playlistEventListener.set(this, null);
+        _MPDPlayer_autoplayModeChangeListener.set(this, null);
         _MPDPlayer_subsystemEventEmitter.set(this, void 0);
         _MPDPlayer_destroyed.set(this, void 0);
         _MPDPlayer_asleep.set(this, void 0);
@@ -55,12 +55,14 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         __classPrivateFieldSet(this, _MPDPlayer_streamRelay, new StreamRelay_js_1.default(this.logger), "f");
         await __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f").start();
         await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_initMPDClient).call(this);
-        __classPrivateFieldSet(this, _MPDPlayer_playlistEventListener, __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_handlePlaylistEvent).bind(this), "f");
+        const playlistEventListener = __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_handlePlaylistEvent).bind(this);
+        __classPrivateFieldSet(this, _MPDPlayer_playlistEventListener, playlistEventListener, "f");
         Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
-            this.queue.on(event, __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f"));
+            this.queue.on(event, playlistEventListener);
         });
-        __classPrivateFieldSet(this, _MPDPlayer_autoplayModeChangeListener, __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_handleAutoplayModeChange).bind(this), "f");
-        this.queue.on('autoplayModeChange', __classPrivateFieldGet(this, _MPDPlayer_autoplayModeChangeListener, "f"));
+        const autoplayModeChangeListener = __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_handleAutoplayModeChange).bind(this);
+        __classPrivateFieldSet(this, _MPDPlayer_autoplayModeChangeListener, autoplayModeChangeListener, "f");
+        this.queue.on('autoplayModeChange', autoplayModeChangeListener);
     }
     async doPlay(video, position) {
         if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f") || !__classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")) {
@@ -251,10 +253,18 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         await __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f")?.stop();
         __classPrivateFieldSet(this, _MPDPlayer_streamRelay, null, "f");
         this.removeAllListeners();
-        Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
-            this.queue.off(event, __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f"));
-        });
-        this.queue.off('autoplayModeChange', __classPrivateFieldGet(this, _MPDPlayer_autoplayModeChangeListener, "f"));
+        const playlistEventListener = __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f");
+        if (playlistEventListener) {
+            Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
+                this.queue.off(event, playlistEventListener);
+            });
+            __classPrivateFieldSet(this, _MPDPlayer_playlistEventListener, null, "f");
+        }
+        const autoplayModeChangeListener = __classPrivateFieldGet(this, _MPDPlayer_autoplayModeChangeListener, "f");
+        if (autoplayModeChangeListener) {
+            this.queue.off('autoplayModeChange', autoplayModeChangeListener);
+            __classPrivateFieldSet(this, _MPDPlayer_autoplayModeChangeListener, null, "f");
+        }
         __classPrivateFieldSet(this, _MPDPlayer_subsystemEventEmitter, null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_mpdClient, null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");

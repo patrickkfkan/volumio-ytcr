@@ -484,7 +484,9 @@ class ControllerYTCR implements NowPlayingPluginSupport {
     this.#receiver.removeAllListeners();
     this.#receiver.stop().then(async () => {
       this.#logger.debug('[ytcr] Receiver stopped');
-      this.unsetVolatile();
+      if (this.isCurrentService() && ytcr.getStateMachine().isVolatile) {
+        this.unsetVolatile();
+      }
       this.#volumeControl.unregisterVolumioVolumeChangeListener();
       await this.#player.destroy();
       ytcr.reset();
