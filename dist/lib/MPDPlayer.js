@@ -13,7 +13,7 @@ var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _MPDPlayer_instances, _MPDPlayer_config, _MPDPlayer_currentVideoInfo, _MPDPlayer_prefetchedAndQueuedVideoInfo, _MPDPlayer_prefetchedVideoExpiryTimer, _MPDPlayer_mpdClient, _MPDPlayer_mpdClientInitTimer, _MPDPlayer_volumeControl, _MPDPlayer_videoLoader, _MPDPlayer_loadVideoAbortController, _MPDPlayer_videoPrefetcher, _MPDPlayer_playlistEventListener, _MPDPlayer_autoplayModeChangeListener, _MPDPlayer_subsystemEventEmitter, _MPDPlayer_destroyed, _MPDPlayer_asleep, _MPDPlayer_clearMPDClientInitTimer, _MPDPlayer_initMPDClient, _MPDPlayer_abortLoadVideo, _MPDPlayer_addToMPDQueue, _MPDPlayer_handlePlaylistEvent, _MPDPlayer_handleAutoplayModeChange, _MPDPlayer_refreshPrefetch, _MPDPlayer_checkAndStartPrefetch, _MPDPlayer_cancelPrefetch, _MPDPlayer_clearPrefetch, _MPDPlayer_clearPrefetchedVideoExpiryTimer, _MPDPlayer_handlePrefetchedVideo, _MPDPlayer_handleExternalMPDEvent;
+var _MPDPlayer_instances, _MPDPlayer_config, _MPDPlayer_currentVideoInfo, _MPDPlayer_prefetchedAndQueuedVideoInfo, _MPDPlayer_prefetchedVideoExpiryTimer, _MPDPlayer_mpdClient, _MPDPlayer_mpdClientInitTimer, _MPDPlayer_volumeControl, _MPDPlayer_videoLoader, _MPDPlayer_loadVideoAbortController, _MPDPlayer_videoPrefetcher, _MPDPlayer_streamRelay, _MPDPlayer_playlistEventListener, _MPDPlayer_autoplayModeChangeListener, _MPDPlayer_subsystemEventEmitter, _MPDPlayer_destroyed, _MPDPlayer_asleep, _MPDPlayer_clearMPDClientInitTimer, _MPDPlayer_initMPDClient, _MPDPlayer_abortLoadVideo, _MPDPlayer_addToMPDQueue, _MPDPlayer_handlePlaylistEvent, _MPDPlayer_handleAutoplayModeChange, _MPDPlayer_refreshPrefetch, _MPDPlayer_checkAndStartPrefetch, _MPDPlayer_cancelPrefetch, _MPDPlayer_clearPrefetch, _MPDPlayer_clearPrefetchedVideoExpiryTimer, _MPDPlayer_handlePrefetchedVideo, _MPDPlayer_handleExternalMPDEvent;
 Object.defineProperty(exports, "__esModule", { value: true });
 const abort_controller_1 = __importDefault(require("abort-controller"));
 const yt_cast_receiver_1 = require("yt-cast-receiver");
@@ -21,6 +21,7 @@ const mpd_api_1 = __importDefault(require("mpd-api"));
 const MPDSubsystemEventEmitter_js_1 = __importDefault(require("./MPDSubsystemEventEmitter.js"));
 const YTCRContext_js_1 = __importDefault(require("./YTCRContext.js"));
 const VideoPrefetcher_js_1 = __importDefault(require("./VideoPrefetcher.js"));
+const StreamRelay_js_1 = __importDefault(require("./StreamRelay.js"));
 class MPDPlayer extends yt_cast_receiver_1.Player {
     constructor(config) {
         super();
@@ -35,6 +36,7 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         _MPDPlayer_videoLoader.set(this, void 0);
         _MPDPlayer_loadVideoAbortController.set(this, void 0);
         _MPDPlayer_videoPrefetcher.set(this, void 0);
+        _MPDPlayer_streamRelay.set(this, void 0);
         _MPDPlayer_playlistEventListener.set(this, void 0);
         _MPDPlayer_autoplayModeChangeListener.set(this, void 0);
         _MPDPlayer_subsystemEventEmitter.set(this, void 0);
@@ -50,6 +52,8 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         __classPrivateFieldSet(this, _MPDPlayer_videoLoader, __classPrivateFieldGet(this, _MPDPlayer_config, "f").videoLoader, "f");
         __classPrivateFieldSet(this, _MPDPlayer_videoPrefetcher, __classPrivateFieldGet(this, _MPDPlayer_config, "f").prefetch ? new VideoPrefetcher_js_1.default(__classPrivateFieldGet(this, _MPDPlayer_videoLoader, "f"), this.logger) : null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_volumeControl, __classPrivateFieldGet(this, _MPDPlayer_config, "f").volumeControl, "f");
+        __classPrivateFieldSet(this, _MPDPlayer_streamRelay, new StreamRelay_js_1.default(this.logger), "f");
+        await __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f").start();
         await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_initMPDClient).call(this);
         __classPrivateFieldSet(this, _MPDPlayer_playlistEventListener, __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_handlePlaylistEvent).bind(this), "f");
         Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
@@ -244,6 +248,8 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         __classPrivateFieldGet(this, _MPDPlayer_subsystemEventEmitter, "f")?.destroy();
         await this.stop();
         await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.disconnect();
+        await __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f")?.stop();
+        __classPrivateFieldSet(this, _MPDPlayer_streamRelay, null, "f");
         this.removeAllListeners();
         Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
             this.queue.off(event, __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f"));
@@ -365,7 +371,7 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         return this;
     }
 }
-_MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), _MPDPlayer_prefetchedAndQueuedVideoInfo = new WeakMap(), _MPDPlayer_prefetchedVideoExpiryTimer = new WeakMap(), _MPDPlayer_mpdClient = new WeakMap(), _MPDPlayer_mpdClientInitTimer = new WeakMap(), _MPDPlayer_volumeControl = new WeakMap(), _MPDPlayer_videoLoader = new WeakMap(), _MPDPlayer_loadVideoAbortController = new WeakMap(), _MPDPlayer_videoPrefetcher = new WeakMap(), _MPDPlayer_playlistEventListener = new WeakMap(), _MPDPlayer_autoplayModeChangeListener = new WeakMap(), _MPDPlayer_subsystemEventEmitter = new WeakMap(), _MPDPlayer_destroyed = new WeakMap(), _MPDPlayer_asleep = new WeakMap(), _MPDPlayer_instances = new WeakSet(), _MPDPlayer_clearMPDClientInitTimer = function _MPDPlayer_clearMPDClientInitTimer() {
+_MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), _MPDPlayer_prefetchedAndQueuedVideoInfo = new WeakMap(), _MPDPlayer_prefetchedVideoExpiryTimer = new WeakMap(), _MPDPlayer_mpdClient = new WeakMap(), _MPDPlayer_mpdClientInitTimer = new WeakMap(), _MPDPlayer_volumeControl = new WeakMap(), _MPDPlayer_videoLoader = new WeakMap(), _MPDPlayer_loadVideoAbortController = new WeakMap(), _MPDPlayer_videoPrefetcher = new WeakMap(), _MPDPlayer_streamRelay = new WeakMap(), _MPDPlayer_playlistEventListener = new WeakMap(), _MPDPlayer_autoplayModeChangeListener = new WeakMap(), _MPDPlayer_subsystemEventEmitter = new WeakMap(), _MPDPlayer_destroyed = new WeakMap(), _MPDPlayer_asleep = new WeakMap(), _MPDPlayer_instances = new WeakSet(), _MPDPlayer_clearMPDClientInitTimer = function _MPDPlayer_clearMPDClientInitTimer() {
     if (__classPrivateFieldGet(this, _MPDPlayer_mpdClientInitTimer, "f")) {
         clearTimeout(__classPrivateFieldGet(this, _MPDPlayer_mpdClientInitTimer, "f"));
         __classPrivateFieldSet(this, _MPDPlayer_mpdClientInitTimer, null, "f");
@@ -418,8 +424,12 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
         return null;
     }
     if (videoInfo.streamUrl) {
+        // Live streams are HLS manifests, which MPD fetches without trouble. Other streams go
+        // through the relay, because YouTube serves them reliably only in bounded byte ranges.
+        const mpdUrl = videoInfo.isLive || !__classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f") ? videoInfo.streamUrl :
+            __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f").register(videoInfo.streamUrl, { mimeType: videoInfo.mimeType, contentLength: videoInfo.contentLength });
         // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types
-        const songId = (await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addid(videoInfo.streamUrl)).toString();
+        const songId = (await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addid(mpdUrl)).toString();
         if (videoInfo.title) {
             await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'title', videoInfo.title);
         }

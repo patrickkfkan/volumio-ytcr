@@ -8,6 +8,7 @@ import {type VideoInfo} from './VideoLoader.js';
 import type VideoLoader from './VideoLoader.js';
 import ytcr from './YTCRContext.js';
 import VideoPrefetcher from './VideoPrefetcher.js';
+import StreamRelay from './StreamRelay.js';
 
 export interface MPDPlayerError {
   message: string;
@@ -85,6 +86,7 @@ export default class MPDPlayer extends Player {
   #videoLoader: VideoLoader;
   #loadVideoAbortController: AbortController | null;
   #videoPrefetcher: VideoPrefetcher | null;
+  #streamRelay: StreamRelay | null;
   #playlistEventListener: () => void;
   #autoplayModeChangeListener: () => void;
 
@@ -105,6 +107,8 @@ export default class MPDPlayer extends Player {
     this.#videoLoader = this.#config.videoLoader;
     this.#videoPrefetcher = this.#config.prefetch ? new VideoPrefetcher(this.#videoLoader, this.logger) : null;
     this.#volumeControl = this.#config.volumeControl;
+    this.#streamRelay = new StreamRelay(this.logger);
+    await this.#streamRelay.start();
 
     await this.#initMPDClient();
 
@@ -245,8 +249,12 @@ export default class MPDPlayer extends Player {
       return null;
     }
     if (videoInfo.streamUrl) {
+      // Live streams are HLS manifests, which MPD fetches without trouble. Other streams go
+      // through the relay, because YouTube serves them reliably only in bounded byte ranges.
+      const mpdUrl = videoInfo.isLive || !this.#streamRelay ? videoInfo.streamUrl :
+        this.#streamRelay.register(videoInfo.streamUrl, { mimeType: videoInfo.mimeType, contentLength: videoInfo.contentLength });
       // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types
-      const songId = (await this.#mpdClient.api.queue.addid<String>(videoInfo.streamUrl)).toString();
+      const songId = (await this.#mpdClient.api.queue.addid<String>(mpdUrl)).toString();
       if (videoInfo.title) {
         await this.#mpdClient.api.queue.addtagid(songId, 'title', videoInfo.title);
       }
@@ -604,6 +612,8 @@ export default class MPDPlayer extends Player {
     this.#subsystemEventEmitter?.destroy();
     await this.stop();
     await this.#mpdClient?.disconnect();
+    await this.#streamRelay?.stop();
+    this.#streamRelay = null;
     this.removeAllListeners();
 
     Object.values(PLAYLIST_EVENT_TYPES).forEach((event: any) => {

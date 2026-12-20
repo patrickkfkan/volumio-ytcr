@@ -19,6 +19,8 @@ export interface VideoInfo extends BasicInfo {
     samplerate?: number;
     channels?: number;
     streamExpires?: Date;
+    mimeType?: string;
+    contentLength?: number;
 }
 export default class VideoLoader {
     #private;

@@ -46,11 +46,14 @@ export interface VideoInfo extends BasicInfo {
   samplerate?: number;
   channels?: number;
   streamExpires?: Date;
+  mimeType?: string;
+  contentLength?: number;
 }
 
 interface StreamInfo {
   url: string | null;
   mimeType?: string;
+  contentLength?: number;
   bitrate?: string | null;
   sampleRate?: number;
   channels?: number;
@@ -262,7 +265,9 @@ export default class VideoLoader {
         bitrate: streamInfo?.bitrate || undefined,
         samplerate: streamInfo?.sampleRate,
         channels: streamInfo?.channels,
-        streamExpires: innertubeVideoInfo.streaming_data?.expires
+        streamExpires: innertubeVideoInfo.streaming_data?.expires,
+        mimeType: streamInfo?.mimeType,
+        contentLength: streamInfo?.contentLength
       };
 
     }
@@ -332,6 +337,7 @@ export default class VideoLoader {
     return {
       url: data.url || null,
       mimeType: data.mime_type,
+      contentLength: data.content_length,
       bitrate: audioBitrate ? `${audioBitrate} kbps` : null,
       sampleRate: data.audio_sample_rate,
       channels: data.audio_channels
