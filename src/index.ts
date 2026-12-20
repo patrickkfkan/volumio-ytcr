@@ -50,6 +50,7 @@ class ControllerYTCR implements NowPlayingPluginSupport {
   #dataStore: ReceiverDataStore;
 
   #nowPlayingMetadataProvider: YTCRNowPlayingMetadataProvider | null;
+  #lifecycleEpoch = 0;
 
   constructor(context: any) {
     this.#context = context;
@@ -182,6 +183,7 @@ class ControllerYTCR implements NowPlayingPluginSupport {
 
   onStart() {
     const defer = libQ.defer();
+    const epoch = ++this.#lifecycleEpoch;
 
     ytcr.init(this.#context, this.#config);
 
@@ -190,7 +192,7 @@ class ControllerYTCR implements NowPlayingPluginSupport {
       this.#dataStore.clear();
     }
 
-    this.#volumeControl = new VolumeControl(this.#commandRouter, this.#logger);
+    const volumeControl = this.#volumeControl = new VolumeControl(this.#commandRouter, this.#logger);
 
     const playerConfig = {
       mpd: this.#getMpdConfig(),
@@ -198,7 +200,7 @@ class ControllerYTCR implements NowPlayingPluginSupport {
       videoLoader: new VideoLoader(this.#logger),
       prefetch: ytcr.getConfigValue('prefetch')
     };
-    this.#player = new MPDPlayer(playerConfig);
+    const player = this.#player = new MPDPlayer(playerConfig);
 
     const bindToIf = ytcr.getConfigValue('bindToIf');
     const receiverOptions: YouTubeCastReceiverOptions = {
@@ -316,25 +318,39 @@ class ControllerYTCR implements NowPlayingPluginSupport {
       ytcr.toast('error', error.message);
     });
 
-    receiver.start().then(async () => {
-      await this.#volumeControl.init();
-      await this.#player.init();
-      this.#logger.debug('[ytcr] Receiver started with options:', receiverOptions);
-      this.#nowPlayingMetadataProvider = new YTCRNowPlayingMetadataProvider(this.#player, this.#logger);
-      defer.resolve();
-    })
-      .catch((error: unknown) => {
-        this.#logger.error('[ytcr] Failed to start plugin:', error);
-        if (receiver.status === Constants.STATUSES.RUNNING) {
-          receiver.stop().catch((error: unknown) => this.#logger.error('[ytcr] Caught error while stopping receiver:', error));
+    const startPromise = (async () => {
+      try {
+        await receiver.start();
+        if (epoch !== this.#lifecycleEpoch) throw Error('Startup cancelled');
+        await volumeControl.init();
+        if (epoch !== this.#lifecycleEpoch) throw Error('Startup cancelled');
+        await player.init();
+        if (epoch !== this.#lifecycleEpoch) throw Error('Startup cancelled');
+        this.#logger.debug('[ytcr] Receiver started with options:', receiverOptions);
+        this.#nowPlayingMetadataProvider = new YTCRNowPlayingMetadataProvider(player, this.#logger);
+      }
+      catch (error: unknown) {
+        const cancelled = epoch !== this.#lifecycleEpoch;
+        if (!cancelled) {
+          this.#logger.error('[ytcr] Failed to start plugin:', error);
         }
-        else {
+        volumeControl.unregisterVolumioVolumeChangeListener();
+        await player.destroy().catch((err: unknown) => this.#logger.error('[ytcr] Error destroying player:', err));
+        if (receiver.status === Constants.STATUSES.RUNNING || receiver.status === Constants.STATUSES.STARTING) {
+          receiver.removeAllListeners();
+          await receiver.stop().catch((err: unknown) => this.#logger.error('[ytcr] Error stopping receiver:', err));
+        }
+        else if (!cancelled) {
           ytcr.toast('error', ytcr.getI18n('YTCR_RECEIVER_START_ERR', error instanceof Error ? error.message : String(error)));
         }
-        // Still resolve, in case error is caused by wrong setting (e.g. conflicting port).
-        defer.resolve();
-      });
+        if (!cancelled) {
+          this.#nowPlayingMetadataProvider = null;
+        }
+      }
+    })();
 
+    // Still resolve, in case error is caused by wrong setting (e.g. conflicting port).
+    startPromise.then(() => defer.resolve(), () => defer.resolve());
 
     return defer.promise;
   }
@@ -480,21 +496,43 @@ class ControllerYTCR implements NowPlayingPluginSupport {
 
   onStop() {
     const defer = libQ.defer();
+    this.#lifecycleEpoch++;
+    PairingHelper.cancel();
 
-    this.#receiver.removeAllListeners();
-    this.#receiver.stop().then(async () => {
-      this.#logger.debug('[ytcr] Receiver stopped');
-      this.unsetVolatile();
-      this.#volumeControl.unregisterVolumioVolumeChangeListener();
-      await this.#player.destroy();
-      ytcr.reset();
-      this.#nowPlayingMetadataProvider = null;
-      defer.resolve();
-    })
-      .catch((error: unknown) => {
+    void (async () => {
+      let stopError: unknown = null;
+      try {
+        if (this.#receiver) {
+          this.#receiver.removeAllListeners();
+          await this.#receiver.stop();
+          this.#logger.debug('[ytcr] Receiver stopped');
+        }
+      }
+      catch (error: unknown) {
         this.#logger.error('[ytcr] Failed to stop receiver:', error);
-        defer.reject(error);
-      });
+        stopError = error;
+      }
+      finally {
+        try {
+          if (this.#commandRouter?.volumioGetState?.()?.service === this.#serviceName && ytcr.getStateMachine()?.isVolatile) {
+            this.unsetVolatile();
+          }
+        }
+        catch (err: unknown) {
+          this.#logger.error('[ytcr] Failed to unset volatile state:', err);
+        }
+        this.#volumeControl?.unregisterVolumioVolumeChangeListener();
+        await this.#player?.destroy().catch((err: unknown) => {
+          this.#logger.error('[ytcr] Failed to destroy player:', err);
+          if (!stopError) stopError = err;
+        });
+        ytcr.reset();
+        this.#nowPlayingMetadataProvider = null;
+      }
+
+      if (stopError) defer.reject(stopError);
+      else defer.resolve();
+    })();
 
     return defer.promise;
   }

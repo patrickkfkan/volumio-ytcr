@@ -13,7 +13,7 @@ var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _MPDPlayer_instances, _MPDPlayer_config, _MPDPlayer_currentVideoInfo, _MPDPlayer_prefetchedAndQueuedVideoInfo, _MPDPlayer_prefetchedVideoExpiryTimer, _MPDPlayer_mpdClient, _MPDPlayer_mpdClientInitTimer, _MPDPlayer_volumeControl, _MPDPlayer_videoLoader, _MPDPlayer_loadVideoAbortController, _MPDPlayer_videoPrefetcher, _MPDPlayer_playlistEventListener, _MPDPlayer_autoplayModeChangeListener, _MPDPlayer_subsystemEventEmitter, _MPDPlayer_destroyed, _MPDPlayer_asleep, _MPDPlayer_clearMPDClientInitTimer, _MPDPlayer_initMPDClient, _MPDPlayer_abortLoadVideo, _MPDPlayer_addToMPDQueue, _MPDPlayer_handlePlaylistEvent, _MPDPlayer_handleAutoplayModeChange, _MPDPlayer_refreshPrefetch, _MPDPlayer_checkAndStartPrefetch, _MPDPlayer_cancelPrefetch, _MPDPlayer_clearPrefetch, _MPDPlayer_clearPrefetchedVideoExpiryTimer, _MPDPlayer_handlePrefetchedVideo, _MPDPlayer_handleExternalMPDEvent;
+var _MPDPlayer_instances, _MPDPlayer_config, _MPDPlayer_currentVideoInfo, _MPDPlayer_prefetchedAndQueuedVideoInfo, _MPDPlayer_prefetchedVideoExpiryTimer, _MPDPlayer_mpdClient, _MPDPlayer_mpdClientInitTimer, _MPDPlayer_volumeControl, _MPDPlayer_videoLoader, _MPDPlayer_loadVideoAbortController, _MPDPlayer_videoPrefetcher, _MPDPlayer_streamRelay, _MPDPlayer_playlistEventListener, _MPDPlayer_autoplayModeChangeListener, _MPDPlayer_subsystemEventEmitter, _MPDPlayer_destroyed, _MPDPlayer_asleep, _MPDPlayer_pendingStatusResolvers, _MPDPlayer_settlePendingStatusResolvers, _MPDPlayer_releaseRelayUrl, _MPDPlayer_clearMPDClientInitTimer, _MPDPlayer_initMPDClient, _MPDPlayer_abortLoadVideo, _MPDPlayer_addToMPDQueue, _MPDPlayer_handlePlaylistEvent, _MPDPlayer_handleAutoplayModeChange, _MPDPlayer_refreshPrefetch, _MPDPlayer_checkAndStartPrefetch, _MPDPlayer_cancelPrefetch, _MPDPlayer_clearPrefetch, _MPDPlayer_clearPrefetchedVideoExpiryTimer, _MPDPlayer_handlePrefetchedVideo, _MPDPlayer_handleExternalMPDEvent;
 Object.defineProperty(exports, "__esModule", { value: true });
 const abort_controller_1 = __importDefault(require("abort-controller"));
 const yt_cast_receiver_1 = require("yt-cast-receiver");
@@ -21,6 +21,7 @@ const mpd_api_1 = __importDefault(require("mpd-api"));
 const MPDSubsystemEventEmitter_js_1 = __importDefault(require("./MPDSubsystemEventEmitter.js"));
 const YTCRContext_js_1 = __importDefault(require("./YTCRContext.js"));
 const VideoPrefetcher_js_1 = __importDefault(require("./VideoPrefetcher.js"));
+const StreamRelay_js_1 = __importDefault(require("./StreamRelay.js"));
 class MPDPlayer extends yt_cast_receiver_1.Player {
     constructor(config) {
         super();
@@ -35,22 +36,40 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         _MPDPlayer_videoLoader.set(this, void 0);
         _MPDPlayer_loadVideoAbortController.set(this, void 0);
         _MPDPlayer_videoPrefetcher.set(this, void 0);
-        _MPDPlayer_playlistEventListener.set(this, void 0);
-        _MPDPlayer_autoplayModeChangeListener.set(this, void 0);
+        _MPDPlayer_streamRelay.set(this, void 0);
+        _MPDPlayer_playlistEventListener.set(this, null);
+        _MPDPlayer_autoplayModeChangeListener.set(this, null);
         _MPDPlayer_subsystemEventEmitter.set(this, void 0);
         _MPDPlayer_destroyed.set(this, void 0);
         _MPDPlayer_asleep.set(this, void 0);
+        _MPDPlayer_pendingStatusResolvers.set(this, new Set());
         __classPrivateFieldSet(this, _MPDPlayer_config, config, "f");
         __classPrivateFieldSet(this, _MPDPlayer_mpdClientInitTimer, null, "f");
+        __classPrivateFieldSet(this, _MPDPlayer_destroyed, false, "f");
     }
     // Must be called after receiver started, not before.
     async init() {
+        if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
+            return;
+        }
         __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
-        __classPrivateFieldSet(this, _MPDPlayer_destroyed, false, "f");
         __classPrivateFieldSet(this, _MPDPlayer_videoLoader, __classPrivateFieldGet(this, _MPDPlayer_config, "f").videoLoader, "f");
         __classPrivateFieldSet(this, _MPDPlayer_videoPrefetcher, __classPrivateFieldGet(this, _MPDPlayer_config, "f").prefetch ? new VideoPrefetcher_js_1.default(__classPrivateFieldGet(this, _MPDPlayer_videoLoader, "f"), this.logger) : null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_volumeControl, __classPrivateFieldGet(this, _MPDPlayer_config, "f").volumeControl, "f");
+        const relay = new StreamRelay_js_1.default(this.logger);
+        __classPrivateFieldSet(this, _MPDPlayer_streamRelay, relay, "f");
+        await relay.start();
+        if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
+            await relay.stop().catch(() => undefined);
+            if (__classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f") === relay) {
+                __classPrivateFieldSet(this, _MPDPlayer_streamRelay, null, "f");
+            }
+            return;
+        }
         await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_initMPDClient).call(this);
+        if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
+            return;
+        }
         __classPrivateFieldSet(this, _MPDPlayer_playlistEventListener, __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_handlePlaylistEvent).bind(this), "f");
         Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
             this.queue.on(event, __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f"));
@@ -81,18 +100,33 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         finally {
             __classPrivateFieldSet(this, _MPDPlayer_loadVideoAbortController, null, "f");
         }
-        this.logger.debug(`[ytcr] MPDPLayer obtained info for ${video.id}:`, videoInfo);
+        this.logger.debug(`[ytcr] MPDPLayer obtained info for ${video.id}:`, { ...videoInfo, streamUrl: videoInfo?.streamUrl ? '[redacted]' : null });
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f"));
+        __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
         await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.clear();
         if (videoInfo) {
-            const songId = await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_addToMPDQueue).call(this, videoInfo);
-            if (songId) {
-                videoInfo.mpdSongId = songId;
-                await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.seekid(songId, position.toString());
-                this.wake();
-                const resolved = await this.resolveOnMPDStatusChanged(__classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.playid.bind(this, songId), 'player', { state: 'play', songid: videoInfo.mpdSongId });
+            const added = await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_addToMPDQueue).call(this, videoInfo);
+            if (added) {
+                videoInfo.mpdSongId = added.songId;
+                videoInfo.relayUrl = added.relayUrl;
+                let resolved;
+                try {
+                    await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.seekid(added.songId, position.toString());
+                    this.wake();
+                    resolved = await this.resolveOnMPDStatusChanged(__classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.playid.bind(this, added.songId), 'player', { state: 'play', songid: videoInfo.mpdSongId });
+                }
+                catch (error) {
+                    __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, videoInfo);
+                    await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.api.queue.deleteid(added.songId).catch(() => undefined);
+                    throw error;
+                }
                 if (resolved.result) { // Playback successful
                     __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, videoInfo, "f");
                     __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_checkAndStartPrefetch).call(this, resolved.mpdStatus);
+                }
+                else {
+                    __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, videoInfo);
+                    await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.api.queue.deleteid(added.songId).catch(() => undefined);
                 }
                 return resolved.result;
             }
@@ -158,6 +192,7 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         this.logger.debug('[ytcr] MPDPlayer: stop');
         const resolved = await this.resolveOnMPDStatusChanged(__classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.stop.bind(this), 'player', { state: 'stop' });
         if (resolved.result) { // Stopped
+            __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f"));
             __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
         }
         return resolved.result;
@@ -241,17 +276,32 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
     async destroy() {
         __classPrivateFieldSet(this, _MPDPlayer_destroyed, true, "f");
         __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearMPDClientInitTimer).call(this);
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_abortLoadVideo).call(this);
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearPrefetchedVideoExpiryTimer).call(this);
+        await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearPrefetch).call(this).catch(() => undefined);
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_settlePendingStatusResolvers).call(this);
         __classPrivateFieldGet(this, _MPDPlayer_subsystemEventEmitter, "f")?.destroy();
-        await this.stop();
-        await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.disconnect();
+        await this.stop().catch(() => undefined);
+        await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.disconnect().catch(() => undefined);
+        await __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f")?.stop().catch(() => undefined);
+        __classPrivateFieldSet(this, _MPDPlayer_streamRelay, null, "f");
         this.removeAllListeners();
-        Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
-            this.queue.off(event, __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f"));
-        });
-        this.queue.off('autoplayModeChange', __classPrivateFieldGet(this, _MPDPlayer_autoplayModeChangeListener, "f"));
+        const playlistEventListener = __classPrivateFieldGet(this, _MPDPlayer_playlistEventListener, "f");
+        if (playlistEventListener) {
+            Object.values(yt_cast_receiver_1.PLAYLIST_EVENT_TYPES).forEach((event) => {
+                this.queue.off(event, playlistEventListener);
+            });
+            __classPrivateFieldSet(this, _MPDPlayer_playlistEventListener, null, "f");
+        }
+        const autoplayModeChangeListener = __classPrivateFieldGet(this, _MPDPlayer_autoplayModeChangeListener, "f");
+        if (autoplayModeChangeListener) {
+            this.queue.off('autoplayModeChange', autoplayModeChangeListener);
+            __classPrivateFieldSet(this, _MPDPlayer_autoplayModeChangeListener, null, "f");
+        }
         __classPrivateFieldSet(this, _MPDPlayer_subsystemEventEmitter, null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_mpdClient, null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
+        __classPrivateFieldSet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, null, "f");
         __classPrivateFieldSet(this, _MPDPlayer_asleep, true, "f");
     }
     sleep() {
@@ -268,27 +318,64 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
     }
     resolveOnMPDStatusChanged(action, subsystem, resolveOn = {}) {
         return new Promise((resolve) => {
-            __classPrivateFieldGet(this, _MPDPlayer_subsystemEventEmitter, "f")?.prependOnceListener(subsystem, async (event) => {
-                const mpdStatus = await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.api.status.get();
-                let shouldResolve = true;
-                for (const [key, value] of Object.entries(resolveOn)) {
-                    if (mpdStatus[key] === undefined || mpdStatus[key].toString() !== value.toString()) {
-                        shouldResolve = false;
-                        break;
+            let settled = false;
+            const emitter = __classPrivateFieldGet(this, _MPDPlayer_subsystemEventEmitter, "f");
+            const listener = async (event) => {
+                if (settled) {
+                    return;
+                }
+                let mpdStatus = null;
+                try {
+                    mpdStatus = await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.api.status.get();
+                }
+                catch (error) {
+                    this.logger.error('[ytcr] MPD status fetch error:', error);
+                    finish(false, null);
+                    return;
+                }
+                let shouldResolve = !!mpdStatus;
+                if (shouldResolve) {
+                    for (const [key, value] of Object.entries(resolveOn)) {
+                        if (mpdStatus[key] === undefined || mpdStatus[key].toString() !== value.toString()) {
+                            shouldResolve = false;
+                            break;
+                        }
                     }
                 }
                 event.stopPropagation();
                 if (shouldResolve) {
                     this.logger.debug('[ytcr] Condition for resolveOnMPDStatusChanged() satisfied. Resolving Promise...');
-                    resolve({ result: true, mpdStatus });
+                    finish(true, mpdStatus);
                 }
                 else {
                     this.logger.debug('[ytcr] MPD status:', mpdStatus, 'does not match condition:', resolveOn);
                     this.logger.debug('[ytcr] Condition for resolveOnMPDStatusChanged() failed. Rejecting Promise...');
-                    resolve({ result: false, mpdStatus });
+                    finish(false, mpdStatus);
                 }
+            };
+            const timer = setTimeout(() => {
+                this.logger.warn('[ytcr] Timed out waiting for MPD status change.');
+                finish(false, null);
+            }, 10000);
+            const abort = () => {
+                finish(false, null);
+            };
+            const finish = (result, mpdStatus) => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                clearTimeout(timer);
+                __classPrivateFieldGet(this, _MPDPlayer_pendingStatusResolvers, "f").delete(abort);
+                emitter?.off(subsystem, listener);
+                resolve({ result, mpdStatus });
+            };
+            __classPrivateFieldGet(this, _MPDPlayer_pendingStatusResolvers, "f").add(abort);
+            emitter?.prependOnceListener(subsystem, listener);
+            action().catch((error) => {
+                this.logger.error('[ytcr] MPD error:', error);
+                finish(false, null);
             });
-            action().catch((error) => this.logger.error('[ytcr] MPD error:', error));
         });
     }
     async getVolumioState() {
@@ -365,20 +452,34 @@ class MPDPlayer extends yt_cast_receiver_1.Player {
         return this;
     }
 }
-_MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), _MPDPlayer_prefetchedAndQueuedVideoInfo = new WeakMap(), _MPDPlayer_prefetchedVideoExpiryTimer = new WeakMap(), _MPDPlayer_mpdClient = new WeakMap(), _MPDPlayer_mpdClientInitTimer = new WeakMap(), _MPDPlayer_volumeControl = new WeakMap(), _MPDPlayer_videoLoader = new WeakMap(), _MPDPlayer_loadVideoAbortController = new WeakMap(), _MPDPlayer_videoPrefetcher = new WeakMap(), _MPDPlayer_playlistEventListener = new WeakMap(), _MPDPlayer_autoplayModeChangeListener = new WeakMap(), _MPDPlayer_subsystemEventEmitter = new WeakMap(), _MPDPlayer_destroyed = new WeakMap(), _MPDPlayer_asleep = new WeakMap(), _MPDPlayer_instances = new WeakSet(), _MPDPlayer_clearMPDClientInitTimer = function _MPDPlayer_clearMPDClientInitTimer() {
+_MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), _MPDPlayer_prefetchedAndQueuedVideoInfo = new WeakMap(), _MPDPlayer_prefetchedVideoExpiryTimer = new WeakMap(), _MPDPlayer_mpdClient = new WeakMap(), _MPDPlayer_mpdClientInitTimer = new WeakMap(), _MPDPlayer_volumeControl = new WeakMap(), _MPDPlayer_videoLoader = new WeakMap(), _MPDPlayer_loadVideoAbortController = new WeakMap(), _MPDPlayer_videoPrefetcher = new WeakMap(), _MPDPlayer_streamRelay = new WeakMap(), _MPDPlayer_playlistEventListener = new WeakMap(), _MPDPlayer_autoplayModeChangeListener = new WeakMap(), _MPDPlayer_subsystemEventEmitter = new WeakMap(), _MPDPlayer_destroyed = new WeakMap(), _MPDPlayer_asleep = new WeakMap(), _MPDPlayer_pendingStatusResolvers = new WeakMap(), _MPDPlayer_instances = new WeakSet(), _MPDPlayer_settlePendingStatusResolvers = function _MPDPlayer_settlePendingStatusResolvers() {
+    for (const settle of Array.from(__classPrivateFieldGet(this, _MPDPlayer_pendingStatusResolvers, "f"))) {
+        settle();
+    }
+    __classPrivateFieldGet(this, _MPDPlayer_pendingStatusResolvers, "f").clear();
+}, _MPDPlayer_releaseRelayUrl = function _MPDPlayer_releaseRelayUrl(videoInfo) {
+    if (videoInfo?.relayUrl) {
+        __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f")?.unregister(videoInfo.relayUrl);
+        videoInfo.relayUrl = undefined;
+    }
+}, _MPDPlayer_clearMPDClientInitTimer = function _MPDPlayer_clearMPDClientInitTimer() {
     if (__classPrivateFieldGet(this, _MPDPlayer_mpdClientInitTimer, "f")) {
         clearTimeout(__classPrivateFieldGet(this, _MPDPlayer_mpdClientInitTimer, "f"));
         __classPrivateFieldSet(this, _MPDPlayer_mpdClientInitTimer, null, "f");
     }
 }, _MPDPlayer_initMPDClient = async function _MPDPlayer_initMPDClient() {
     __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearMPDClientInitTimer).call(this);
-    if (__classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")) {
+    if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f") || __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")) {
         return;
     }
+    let client;
     try {
-        __classPrivateFieldSet(this, _MPDPlayer_mpdClient, await mpd_api_1.default.connect(__classPrivateFieldGet(this, _MPDPlayer_config, "f").mpd), "f");
+        client = await mpd_api_1.default.connect(__classPrivateFieldGet(this, _MPDPlayer_config, "f").mpd);
     }
     catch (error) {
+        if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
+            return;
+        }
         this.logger.error('[ytcr] Error connecting MPD:', error, ' Retrying in 5 seconds...');
         __classPrivateFieldSet(this, _MPDPlayer_mpdClientInitTimer, setTimeout(() => {
             if (!__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
@@ -387,15 +488,22 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
         }, 5000), "f");
         return;
     }
+    if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
+        await client.disconnect().catch(() => undefined);
+        return;
+    }
+    __classPrivateFieldSet(this, _MPDPlayer_mpdClient, client, "f");
     this.logger.debug('[ytcr] MPD connected');
     __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").once('close', () => {
         void (async () => {
             __classPrivateFieldSet(this, _MPDPlayer_mpdClient, null, "f");
+            __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_settlePendingStatusResolvers).call(this);
             __classPrivateFieldGet(this, _MPDPlayer_subsystemEventEmitter, "f")?.destroy();
             if (__classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
                 return;
             }
             await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearPrefetch).call(this);
+            __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f"));
             __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
             await this.notifyExternalStateChange(yt_cast_receiver_1.Constants.PLAYER_STATUSES.STOPPED);
             this.sleep();
@@ -418,18 +526,35 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
         return null;
     }
     if (videoInfo.streamUrl) {
-        // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types
-        const songId = (await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addid(videoInfo.streamUrl)).toString();
-        if (videoInfo.title) {
-            await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'title', videoInfo.title);
+        // Live streams are HLS manifests, which MPD fetches without trouble. Other streams go
+        // through the relay, because YouTube serves them reliably only in bounded byte ranges.
+        const relayUrl = !videoInfo.isLive && __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f") ?
+            __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f").register(videoInfo.streamUrl, { mimeType: videoInfo.mimeType, contentLength: videoInfo.contentLength }) :
+            undefined;
+        let songId;
+        try {
+            // eslint-disable-next-line @typescript-eslint/no-wrapper-object-types
+            songId = (await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addid(relayUrl || videoInfo.streamUrl)).toString();
+            if (videoInfo.title) {
+                await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'title', videoInfo.title);
+            }
+            const album = videoInfo.album || videoInfo.channel;
+            if (album) {
+                await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'album', album);
+            }
+            await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'artist', videoInfo.artist || 'YouTube Cast');
+            await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.consume('1');
+            return { songId, relayUrl };
         }
-        const album = videoInfo.album || videoInfo.channel;
-        if (album) {
-            await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'album', album);
+        catch (error) {
+            if (relayUrl) {
+                __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f")?.unregister(relayUrl);
+            }
+            if (songId) {
+                await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.api.queue.deleteid(songId).catch(() => undefined);
+            }
+            throw error;
         }
-        await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.queue.addtagid(songId, 'artist', videoInfo.artist || 'YouTube Cast');
-        await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f").api.playback.consume('1');
-        return songId;
     }
     return null;
 }, _MPDPlayer_handlePlaylistEvent = function _MPDPlayer_handlePlaylistEvent() {
@@ -501,6 +626,7 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
         }
     }
     if (clearIfPrefetched) {
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, "f"));
         __classPrivateFieldSet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, null, "f");
     }
 }, _MPDPlayer_clearPrefetch = function _MPDPlayer_clearPrefetch() {
@@ -519,11 +645,20 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
         const nextVideo = queueState.next || queueState.autoplay;
         if (nextVideo?.id === videoInfo.id) {
             if (videoInfo) {
-                const songId = await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_addToMPDQueue).call(this, videoInfo);
-                if (songId) {
+                const added = await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_addToMPDQueue).call(this, videoInfo);
+                if (added && __classPrivateFieldGet(this, _MPDPlayer_destroyed, "f")) {
+                    if (added.relayUrl) {
+                        __classPrivateFieldGet(this, _MPDPlayer_streamRelay, "f")?.unregister(added.relayUrl);
+                    }
+                    await __classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")?.api.queue.deleteid(added.songId).catch(() => undefined);
+                    return;
+                }
+                if (added) {
+                    const { songId, relayUrl } = added;
                     __classPrivateFieldSet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, {
                         ...videoInfo,
-                        mpdSongId: songId
+                        mpdSongId: songId,
+                        relayUrl
                     }, "f");
                     this.logger.debug(`[ytcr] Prefetched video ${videoInfo.id} added to MPD queue with song Id: ${songId}`);
                     if (videoInfo.streamExpires) {
@@ -543,10 +678,14 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
                                         }
                                         finally {
                                             __classPrivateFieldSet(this, _MPDPlayer_prefetchedVideoExpiryTimer, null, "f");
+                                            if (__classPrivateFieldGet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, "f")?.mpdSongId === songId) {
+                                                __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, "f"));
+                                                __classPrivateFieldSet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, null, "f");
+                                            }
                                         }
                                     }
                                 })();
-                            }, expiryMS - 60000), "f");
+                            }, Math.max(expiryMS - 60000, 0)), "f");
                         }
                     }
                 }
@@ -558,7 +697,9 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
         else {
             this.logger.debug(`[ytcr] Prefetched video Id ${videoInfo.id} does not match next in queue (${nextVideo?.id})`);
         }
-    })();
+    })().catch((error) => {
+        this.logger.error(`[ytcr] Failed to queue prefetched video ${videoInfo.id}:`, error);
+    });
 }, _MPDPlayer_handleExternalMPDEvent = async function _MPDPlayer_handleExternalMPDEvent(event) {
     if (__classPrivateFieldGet(this, _MPDPlayer_asleep, "f") || __classPrivateFieldGet(this, _MPDPlayer_destroyed, "f") || !__classPrivateFieldGet(this, _MPDPlayer_mpdClient, "f")) {
         return;
@@ -569,6 +710,7 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
     // Prefetched video added to MPD queue and is now being played automatically by MPD when previous one has ended
     if (mpdStatus.state === 'play' && __classPrivateFieldGet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, "f") && mpdStatus.songid.toString() === __classPrivateFieldGet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, "f").mpdSongId) {
         this.logger.debug('[ytcr] Playback of prefetched video started');
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f"));
         __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, __classPrivateFieldGet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, "f"), "f");
         __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearPrefetchedVideoExpiryTimer).call(this);
         __classPrivateFieldSet(this, _MPDPlayer_prefetchedAndQueuedVideoInfo, null, "f");
@@ -586,6 +728,7 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
     if (!__classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f") || (__classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f").mpdSongId !== mpdStatus.songid?.toString() && mpdStatus.state !== 'stop')) {
         this.logger.debug('[ytcr] MPD subsystem event does not match current song. Putting player to sleep...');
         await __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_clearPrefetch).call(this);
+        __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f"));
         __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
         await this.notifyExternalStateChange(yt_cast_receiver_1.Constants.PLAYER_STATUSES.STOPPED);
         this.sleep();
@@ -624,6 +767,7 @@ _MPDPlayer_config = new WeakMap(), _MPDPlayer_currentVideoInfo = new WeakMap(), 
             catch (_error) {
                 songIdInfo = null;
             }
+            __classPrivateFieldGet(this, _MPDPlayer_instances, "m", _MPDPlayer_releaseRelayUrl).call(this, __classPrivateFieldGet(this, _MPDPlayer_currentVideoInfo, "f"));
             __classPrivateFieldSet(this, _MPDPlayer_currentVideoInfo, null, "f");
             //Let playbackFinished = false;
             if (!songIdInfo) {

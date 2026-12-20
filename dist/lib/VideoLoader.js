@@ -46,7 +46,7 @@ var __classPrivateFieldGet = (this && this.__classPrivateFieldGet) || function (
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
-var _VideoLoader_instances, _VideoLoader_logger, _VideoLoader_defaultInnertubeLoader, _VideoLoader_tvInnertubeLoader, _VideoLoader_getInnertubeInstances, _VideoLoader_setTVClientContext, _VideoLoader_getThumbnail, _VideoLoader_chooseFormat, _VideoLoader_parseStreamData, _VideoLoader_getStreamUrlFromHLS;
+var _VideoLoader_instances, _VideoLoader_logger, _VideoLoader_tvInnertubeLoader, _VideoLoader_visionOSInnertubeLoader, _VideoLoader_getInnertubeInstances, _VideoLoader_setVisionOSClientContext, _VideoLoader_setTVClientContext, _VideoLoader_getThumbnail, _VideoLoader_chooseFormat, _VideoLoader_parseStreamData, _VideoLoader_getStreamUrlFromHLS;
 Object.defineProperty(exports, "__esModule", { value: true });
 const node_fetch_1 = __importDefault(require("node-fetch"));
 const InnertubeLib = __importStar(require("volumio-youtubei.js"));
@@ -73,18 +73,18 @@ class VideoLoader {
     constructor(logger) {
         _VideoLoader_instances.add(this);
         _VideoLoader_logger.set(this, void 0);
-        _VideoLoader_defaultInnertubeLoader.set(this, void 0);
         _VideoLoader_tvInnertubeLoader.set(this, void 0);
+        _VideoLoader_visionOSInnertubeLoader.set(this, void 0);
         __classPrivateFieldSet(this, _VideoLoader_logger, logger, "f");
-        __classPrivateFieldSet(this, _VideoLoader_defaultInnertubeLoader, new InnertubeLoader_js_1.default(__classPrivateFieldGet(this, _VideoLoader_logger, "f")), "f");
         __classPrivateFieldSet(this, _VideoLoader_tvInnertubeLoader, new InnertubeLoader_js_1.default(__classPrivateFieldGet(this, _VideoLoader_logger, "f"), __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_setTVClientContext).bind(this)), "f");
+        __classPrivateFieldSet(this, _VideoLoader_visionOSInnertubeLoader, new InnertubeLoader_js_1.default(__classPrivateFieldGet(this, _VideoLoader_logger, "f"), __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_setVisionOSClientContext).bind(this)), "f");
     }
     refreshI18nConfig() {
-        __classPrivateFieldGet(this, _VideoLoader_defaultInnertubeLoader, "f").applyI18nConfig();
         __classPrivateFieldGet(this, _VideoLoader_tvInnertubeLoader, "f").applyI18nConfig();
+        __classPrivateFieldGet(this, _VideoLoader_visionOSInnertubeLoader, "f").applyI18nConfig();
     }
     async getInfo(video, abortSignal) {
-        const { defaultInnertube, tvInnertube } = await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getInnertubeInstances).call(this);
+        const { tvInnertube, visionOSInnertube } = await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getInnertubeInstances).call(this);
         const checkAbortSignal = () => {
             if (abortSignal.aborted) {
                 const msg = `VideoLoader.getInfo() aborted for video Id: ${video.id}`;
@@ -103,12 +103,7 @@ class VideoLoader {
             const payload = {
                 videoId: video.id,
                 enableMdxAutoplay: true,
-                isMdxPlayback: true,
-                playbackContext: {
-                    contentPlaybackContext: {
-                        signatureTimestamp: tvInnertube.session.player?.sts || 0
-                    }
-                }
+                isMdxPlayback: true
             };
             if (video.context?.playlistId) {
                 payload.playlistId = video.context.playlistId;
@@ -137,7 +132,6 @@ class VideoLoader {
             }
             return [payload, cpn];
         };
-        const [defaultPayload, cpn] = __prepInnertubeAndPayload(defaultInnertube);
         const [tvPayload] = __prepInnertubeAndPayload(tvInnertube);
         try {
             // There are two endpoints we need to fetch data from:
@@ -173,22 +167,16 @@ class VideoLoader {
             if (!basicInfo) {
                 throw new yt_cast_receiver_1.DataError('Metadata not found in response');
             }
-            // Fetch response from '/player' endpoint. But first, specify client in payload.
-            // Innertube will modify 'context.client' before submitting request.
-            if (basicInfo.src === 'ytmusic') {
-                // YouTube Music
-                defaultPayload.client = 'YTMUSIC';
-            }
-            else if (!basicInfo.isLive) {
-                // For non-live streams, we must use 'TV' client, otherwise streams will return 403 error.
-                // For livestreams, we can use default 'WEB' client. If we use 'TV' client, we will only get
-                // DASH manifest URL - what we need is the HLS manifest URL.
-                defaultPayload.client = 'TV';
-            }
-            const playerResponse = await defaultInnertube.actions.execute('/player', defaultPayload);
+            // Fetch response from '/player' endpoint with the 'VISIONOS' client, for YouTube and YouTube Music
+            // alike. The stream URLs of 'TV', 'YTMUSIC' and 'ANDROID_VR' now return 403 beyond the first MB or
+            // so without a GVS PO token that YouTube accepts; 'VISIONOS' URLs need neither a PO token nor
+            // deciphering. For livestreams, 'VISIONOS' returns the HLS manifest URL ('WEB' now returns
+            // "The page needs to be reloaded").
+            const [visionOSPayload, cpn] = __prepInnertubeAndPayload(visionOSInnertube);
+            const playerResponse = await visionOSInnertube.actions.execute('/player', visionOSPayload);
             checkAbortSignal();
             // Wrap it in innertube VideoInfo.
-            const innertubeVideoInfo = new InnertubeLib.YT.VideoInfo([playerResponse], defaultInnertube.actions, cpn);
+            const innertubeVideoInfo = new InnertubeLib.YT.VideoInfo([playerResponse], visionOSInnertube.actions, cpn);
             const thumbnail = __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getThumbnail).call(this, innertubeVideoInfo.basic_info.thumbnail);
             const isLive = !!innertubeVideoInfo.basic_info.is_live;
             // Retrieve stream info
@@ -199,7 +187,7 @@ class VideoLoader {
                 if (innertubeVideoInfo.has_trailer) {
                     const trailerInfo = innertubeVideoInfo.getTrailerInfo();
                     if (trailerInfo) {
-                        streamInfo = await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_chooseFormat).call(this, trailerInfo);
+                        streamInfo = __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_chooseFormat).call(this, trailerInfo);
                     }
                 }
                 else {
@@ -207,7 +195,7 @@ class VideoLoader {
                 }
             }
             else if (!isLive) {
-                streamInfo = await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_chooseFormat).call(this, innertubeVideoInfo);
+                streamInfo = __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_chooseFormat).call(this, innertubeVideoInfo);
             }
             else if (innertubeVideoInfo.streaming_data?.hls_manifest_url) {
                 const targetQuality = YTCRContext_js_1.default.getConfigValue('liveStreamQuality');
@@ -230,25 +218,41 @@ class VideoLoader {
                 bitrate: streamInfo?.bitrate || undefined,
                 samplerate: streamInfo?.sampleRate,
                 channels: streamInfo?.channels,
-                streamExpires: innertubeVideoInfo.streaming_data?.expires
+                streamExpires: innertubeVideoInfo.streaming_data?.expires,
+                mimeType: streamInfo?.mimeType,
+                contentLength: streamInfo?.contentLength
             };
         }
         catch (error) {
             if (error instanceof Error && error.name === 'AbortError') {
                 throw error;
             }
-            __classPrivateFieldGet(this, _VideoLoader_logger, "f").error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, error);
+            const rawMsg = error instanceof Error ? error.message : String(error);
+            const safeMsg = rawMsg.replace(/https?:\/\/[^\s,"')]+/g, '[redacted URL]');
+            const loggedError = safeMsg === rawMsg ? error : Object.assign(Error(safeMsg), { name: error instanceof Error ? error.name : 'Error' });
+            __classPrivateFieldGet(this, _VideoLoader_logger, "f").error(`[ytcr] Error in VideoLoader.getInfo(${video.id}):`, loggedError);
             return {
                 id: video.id,
-                errMsg: error instanceof Error ? error.message : '(Check logs for errors)'
+                errMsg: error instanceof Error ? safeMsg : '(Check logs for errors)'
             };
         }
     }
 }
-_VideoLoader_logger = new WeakMap(), _VideoLoader_defaultInnertubeLoader = new WeakMap(), _VideoLoader_tvInnertubeLoader = new WeakMap(), _VideoLoader_instances = new WeakSet(), _VideoLoader_getInnertubeInstances = async function _VideoLoader_getInnertubeInstances() {
+_VideoLoader_logger = new WeakMap(), _VideoLoader_tvInnertubeLoader = new WeakMap(), _VideoLoader_visionOSInnertubeLoader = new WeakMap(), _VideoLoader_instances = new WeakSet(), _VideoLoader_getInnertubeInstances = async function _VideoLoader_getInnertubeInstances() {
     return {
-        defaultInnertube: (await __classPrivateFieldGet(this, _VideoLoader_defaultInnertubeLoader, "f").getInstance()).innertube,
-        tvInnertube: (await __classPrivateFieldGet(this, _VideoLoader_tvInnertubeLoader, "f").getInstance()).innertube
+        tvInnertube: (await __classPrivateFieldGet(this, _VideoLoader_tvInnertubeLoader, "f").getInstance()).innertube,
+        visionOSInnertube: (await __classPrivateFieldGet(this, _VideoLoader_visionOSInnertubeLoader, "f").getInstance()).innertube
+    };
+}, _VideoLoader_setVisionOSClientContext = function _VideoLoader_setVisionOSClientContext(innertube) {
+    innertube.session.context.client = {
+        ...innertube.session.context.client,
+        clientName: 'VISIONOS',
+        clientVersion: '1.02',
+        deviceMake: 'Apple',
+        deviceModel: 'RealityDevice17,1',
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+        osName: 'visionOS',
+        osVersion: '26.5.23O471'
     };
 }, _VideoLoader_setTVClientContext = function _VideoLoader_setTVClientContext(innertube) {
     innertube.session.context.client = {
@@ -263,8 +267,7 @@ _VideoLoader_logger = new WeakMap(), _VideoLoader_defaultInnertubeLoader = new W
         return `https:${url}`;
     }
     return url;
-}, _VideoLoader_chooseFormat = async function _VideoLoader_chooseFormat(videoInfo) {
-    const { defaultInnertube: innertube } = await __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_getInnertubeInstances).call(this);
+}, _VideoLoader_chooseFormat = function _VideoLoader_chooseFormat(videoInfo) {
     const preferredFormat = {
         ...BEST_AUDIO_FORMAT
     };
@@ -293,7 +296,9 @@ _VideoLoader_logger = new WeakMap(), _VideoLoader_defaultInnertubeLoader = new W
             throw error;
         }
     }
-    const streamUrl = format ? format.decipher(innertube.session.player) : null;
+    // VISIONOS stream URLs are not ciphered. Without a player, decipher() returns the URL
+    // as is, or an empty string for a ciphered format (reported as "stream not found").
+    const streamUrl = format ? format.decipher() : null;
     const streamData = format ? { ...format, url: streamUrl } : null;
     if (streamData) {
         return __classPrivateFieldGet(this, _VideoLoader_instances, "m", _VideoLoader_parseStreamData).call(this, streamData);
@@ -301,9 +306,12 @@ _VideoLoader_logger = new WeakMap(), _VideoLoader_defaultInnertubeLoader = new W
     return null;
 }, _VideoLoader_parseStreamData = function _VideoLoader_parseStreamData(data) {
     const audioBitrate = ITAG_TO_BITRATE[`${data.itag}`];
+    const contentLength = typeof data.content_length === 'number' && Number.isSafeInteger(data.content_length) && data.content_length > 0 ?
+        data.content_length : undefined;
     return {
         url: data.url || null,
         mimeType: data.mime_type,
+        contentLength,
         bitrate: audioBitrate ? `${audioBitrate} kbps` : null,
         sampleRate: data.audio_sample_rate,
         channels: data.audio_channels

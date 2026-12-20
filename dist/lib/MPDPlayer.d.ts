@@ -19,6 +19,7 @@ export interface MPDPlayerConfig {
 }
 export interface MPDPlayerVideoInfo extends VideoInfo {
     mpdSongId: string;
+    relayUrl?: string;
 }
 interface MPDStatus {
     repeat: boolean;

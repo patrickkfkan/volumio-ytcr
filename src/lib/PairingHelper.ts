@@ -6,13 +6,23 @@ import ytcr from './YTCRContext.js';
 export default class PairingHelper {
 
   static #toastFetchingTimer: NodeJS.Timeout | null = null;
+  static #cancelActive: (() => void) | null = null;
+
+  static cancel() {
+    const cancel = this.#cancelActive;
+    this.#cancelActive = null;
+    this.#cancelToastFetching();
+    cancel?.();
+  }
 
   static getManualPairingCode(receiver: YouTubeCastReceiver, logger: Logger): Promise<string | null> {
-    if (receiver.status !== Constants.STATUSES.RUNNING) {
+    this.cancel();
+    if (!receiver || receiver.status !== Constants.STATUSES.RUNNING) {
       return Promise.resolve(null);
     }
 
-    let timeout: any = null;
+    let timeout: NodeJS.Timeout | null = null;
+    let settled = false;
     const service = receiver.getPairingCodeRequestService();
     const stopService = () => {
       this.#cancelToastFetching();
@@ -29,33 +39,40 @@ export default class PairingHelper {
     }
 
     return new Promise((resolve) => {
+      const finish = (code: string | null): boolean => {
+        if (settled) return false;
+        settled = true;
+        if (this.#cancelActive === cancel) this.#cancelActive = null;
+        stopService();
+        resolve(code);
+        return true;
+      };
+      const cancel = () => finish(null);
+      this.#cancelActive = cancel;
+
       service.on('request', () => {
         logger.debug('[ytcr] Obtaining manual pairing code...');
         this.#toastFetching();
       });
 
       service.on('response', (code: string) => {
-        stopService();
         logger.debug('[ytcr] Obtained manual pairing code.');
         const segments = code.match(/.{1,3}/g);
-        const formatted = segments ? segments.join(' ') : code;
-        resolve(formatted);
+        finish(segments ? segments.join(' ') : code);
       });
 
       service.on('error', (error: Error) => {
-        stopService();
+        if (!finish(null)) return;
         logger.error('[ytcr] Failed to obtain manual pairing code:', error);
         ytcr.toast('error', ytcr.getI18n('YTCR_FETCH_TV_CODE_ERR', error.message));
-        resolve(null);
       });
 
       service.start();
 
       timeout = setTimeout(() => {
-        stopService();
+        if (!finish(null)) return;
         logger.error('[ytcr] Failed to obtain manual pairing code: timeout.');
         ytcr.toast('error', ytcr.getI18n('YTCR_FETCH_TV_CODE_ERR', 'timeout'));
-        resolve(null);
       }, 10000);
     });
   }

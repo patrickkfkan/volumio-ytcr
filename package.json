@@ -35,11 +35,8 @@
 		"volumio": ">=3"
 	},
 	"devDependencies": {
-		"@types/atob": "^2.1.4",
-		"@types/btoa": "^1.2.5",
 		"@types/estree": "^1.0.7",
 		"@types/fs-extra": "^8.1.2",
-		"@types/jsdom": "^21.1.7",
 		"@types/network-interfaces": "^1.1.0",
 		"@types/node": "^20.17.10",
 		"@types/node-fetch": "^2.6.12",
@@ -50,19 +47,16 @@
 	},
 	"dependencies": {
 		"abort-controller": "^3.0.0",
-		"atob": "^2.1.2",
-		"bgutils-js": "^3.2.0",
-		"btoa": "^1.2.1",
-		"jsdom": "^21.1.2",
 		"kew": "^0.7.0",
 		"mpd-api": "^1.1.2",
 		"network-interfaces": "^1.1.0",
 		"node-fetch": "^2.7.0",
 		"now-playing-common": "git+https://github.com/patrickkfkan/volumio-now-playing-common#v0.3.2",
+		"sax": "~1.4.1",
 		"semver": "^7.6.2",
 		"string-format": "^2.0.0",
 		"v-conf": "^1.4.2",
 		"volumio-youtubei.js": "file:dep/dep/volumio-youtubei.js-1.4.2-buster.tgz",
-		"yt-cast-receiver": "file:dep/yt-cast-receiver-1.2.5-node14-compat.tgz"
+		"yt-cast-receiver": "file:dep/yt-cast-receiver-1.2.6-node14-compat.tgz"
 	}
 }

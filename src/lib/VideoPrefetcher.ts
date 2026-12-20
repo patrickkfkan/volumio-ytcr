@@ -35,7 +35,7 @@ export default class VideoPrefetcher extends EventEmitter {
     try {
       this.#logger.debug(`[ytcr] Begin prefetching ${video.id}...`);
       const videoInfo = await this.#videoLoader.getInfo(video, this.#prefetchVideoAbortController.signal);
-      this.#logger.debug(`[ytcr] Prefetched info for ${video.id}:`, videoInfo);
+      this.#logger.debug(`[ytcr] Prefetched info for ${video.id}`);
       this.emit('prefetch', videoInfo);
     }
     catch (error: any) {
