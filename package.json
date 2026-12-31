@@ -59,6 +59,6 @@
 		"string-format": "^2.0.0",
 		"v-conf": "^1.4.2",
 		"volumio-yt-support": "file:dep/volumio-yt-support-2.1.1.tgz",
-		"yt-cast-receiver": "file:dep/yt-cast-receiver-2.1.1-volumio-ytcr.tgz"
+		"yt-cast-receiver": "file:dep/yt-cast-receiver-2.1.2-volumio-ytcr.tgz"
 	}
 }
